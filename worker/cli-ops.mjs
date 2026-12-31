@@ -13,6 +13,7 @@ import { clearSmokeRecord, smokeTestCli } from './lib/doctor.mjs';
 import { ABILITIES, loadSelfChecks, recordSelfCheckError, runSelfCheck } from './lib/self-check.mjs';
 import { githubDetourEnv } from './lib/git-engine.mjs';
 import { readJsonSafe, writeJsonAtomic } from './lib/state.mjs';
+import { installExtension, listExtensions, removeExtension } from './lib/extension-store.mjs';
 import { applySigninUpdate } from './lib/signin.mjs';
 
 export async function saveWebhookAdapter(runner, { name, displayName, url, key, edit = false } = {}) {
@@ -107,6 +108,8 @@ export function getPlugins(runner) {
     waiting: [...(runner._cliInstallQueue ?? [])],
     failed: runner._cliInstallFailed ?? null,
     autoSelfCheck: runner.config.autoSelfCheck !== false,
+    extensions: listExtensions(),
+    working: runner.activeRuns?.size ?? 0,
     plugins: listPlugins().map(p => {
       const mine = runner.config.plugins?.[p.id] ?? {};
       return {
@@ -161,6 +164,22 @@ export async function applyPlugin(runner, { id, seen, off, quota, signin, instal
   if (install && !p.install) throw new Error('这个插件没有写怎么安装');
   if (install) runner.startCliInstall(id, { source, queue: true });
   else await runner.refreshDoctor();
+  return runner.getPlugins();
+}
+
+// Adds or removes an optional part. It is loaded, or gone, after the next restart.
+export async function setExtension(runner, { id = '', seen = '', install = false } = {}, { source = 'ui' } = {}) {
+  if (install) await installExtension(id, { seen });
+  else {
+    await removeExtension(id);
+    // Until the restart the old one is still in memory; it must not go on by itself.
+    if (id === 'signin') {
+      runner.signinService?.stop();
+      runner.config.signin = { ...runner.config.signin, enabled: false };
+      runner.saveConfig();
+    }
+  }
+  runner._writeAudit({ event: 'extension', id, install, source });
   return runner.getPlugins();
 }
 

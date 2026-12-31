@@ -1298,6 +1298,7 @@
       picks: wizPicks,
       toast: (msg, tone = 'ok') => setStepMsg(msg, tone),
       onChange: () => scanEnvironment({ silent: true }),
+      restart: restartAndWait,
     });
 
     panel.querySelectorAll('[data-copy-cli]').forEach(b => {

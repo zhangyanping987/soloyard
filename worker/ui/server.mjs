@@ -22,7 +22,7 @@ import { countTasks } from '../lib/scheduler.mjs';
 import { isForeignPage, isLocalRequest } from './request-guard.mjs';
 import { extensionFile } from '../lib/extensions.mjs';
 import { langOf } from '../lib/lang.mjs';
-import { handleSigninRoutes } from '../lib/signin.mjs';
+import { handleSigninRoutes, signinInstalled } from '../lib/signin.mjs';
 import { handleGithubRoutes } from './github-routes.mjs';
 import { handleToolRoutes } from './tools-routes.mjs';
 import { handleTaskRoutes } from './tasks-routes.mjs';
@@ -47,7 +47,9 @@ const WEB_VIEWS = Object.fromEntries([
 ].map(f => [`/${f}`, path.join(HERE, 'web', f)]));
 const WEB_PLAIN_JS = path.join(HERE, 'web', 'plain.js');
 const WEB_ACCOUNT_JS = path.join(HERE, 'web', 'account-view.js');
-const WEB_SIGNIN_JS = [extensionFile('signin', 'i18n-en.js'), extensionFile('signin', 'view.js') ?? path.join(HERE, 'web', 'signin-none.js')].filter(Boolean);
+const WEB_SIGNIN_JS = (signinInstalled ? [extensionFile('signin', 'i18n-en.js'), extensionFile('signin', 'view.js')] : [path.join(HERE, 'web', 'signin-none.js')]).filter(Boolean);
+// Kept from the start: once the extension is removed, this process still runs the old one until it is restarted.
+const signinJs = WEB_SIGNIN_JS.map(f => fs.readFileSync(f, 'utf8')).join('\n');
 const WEB_FEEDBACK_JS = path.join(HERE, 'web', 'feedback.js');
 const WEB_GUIDE = path.join(HERE, 'web', 'guide.html');
 const WEB_GUIDE_JS = path.join(HERE, 'web', 'guide.js');
@@ -290,7 +292,7 @@ export function createUiServer({
 
       if (route === '/signin-view.js' && req.method === 'GET') {
         res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
-        return res.end(WEB_SIGNIN_JS.map(f => fs.readFileSync(f, 'utf8')).join('\n'));
+        return res.end(signinJs);
       }
 
       if (route === '/plugins-view.js' && req.method === 'GET') {

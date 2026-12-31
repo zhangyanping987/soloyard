@@ -147,9 +147,18 @@ test('recent events survive a restart and leave out noise', () => {
     runner._writeAudit({ event: 'run_start', repo: 'o/r', task: 1, title: 't', role: 'dev-1', cli: 'codex' });
     runner._writeAudit({ event: 'signal', repo: 'o/r', outcome: 'ok' });
     runner._writeAudit({ event: 'run_end', repo: 'o/r', task: 1, status: 'done' });
+    for (let i = 0; i < 30; i += 1) {
+      runner._writeAudit({ event: 'evaluate_error', repo: 'o/r', error: '连不上 GitHub，过一会儿会自动重试' });
+      runner._writeAudit({ event: 'evaluate_error', repo: 'o/r', error: "Git 操作没成功：unable to access 'https://github.com/o/r.git/': schannel: server closed abruptly (missing close_notify)" });
+      runner._writeAudit({ event: 'signal', repo: 'o/r', outcome: 'error', error: 'o/r: 连不上 GitHub，过一会儿会自动重试' });
+    }
     for (const r of [runner, make()]) {
       assert.deepEqual(r.getSnapshot().recentEvents.map(e => e.event), ['run_start', 'run_end']);
     }
+    assert.equal(fs.readFileSync(path.join(tmp, 'audit.log'), 'utf8').match(/evaluate_error/g).length, 60, 'the full record keeps them');
+    runner._writeAudit({ event: 'evaluate_error', repo: 'o/r', error: 'o/r 的 dev 分支里没有任务表 plan.md' });
+    runner._writeAudit({ event: 'dispatch_error', repo: 'o/r', task: 2, error: '连不上 GitHub，过一会儿会自动重试' });
+    assert.deepEqual(runner.getSnapshot().recentEvents.map(e => e.event), ['run_start', 'run_end', 'evaluate_error', 'dispatch_error']);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

@@ -1,2 +1,2 @@
-# The check-in extension is not part of the public release (`git archive` leaves it out).
+# The check-in extension has its own repository (soloyard-signin) and is installed from the console; `git archive` leaves it out.
 extensions/signin export-ignore

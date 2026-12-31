@@ -35,7 +35,8 @@ Guidance for AI coding agents working on, operating, or extending **soloyard**.
 - `worker/lib/cli-auth.mjs`: Model CLI web/device/QR login, `0600` `.cli-env.json` API key store, and read-only `detectLocalCliAuth()` (returns `mtimeMs` & safe `accountLabel`; covers `agy`, `doubao`, `copilot`, `workbuddy`, etc.).
 - `worker/lib/doctor.mjs`: L1/L2 discovery (incl. `os:*`, `ram:high`, `sandbox:*`, auto-invalidating stale `need_login` smoke cache when `localAuth.mtimeMs > testedAt`) & L3 smoke testing persisted to `<dataDir>/cli-smoke.json`.
 - `worker/lib/accounts.mjs`: Multi-account pool and quota/credits telemetry.
-- `worker/lib/extensions.mjs`: Loads optional parts from `extensions/<name>/`; `worker/lib/signin.mjs` and `web/signin-none.js` stand in when the check-in extension is absent. The program and its tests must pass without the folder.
+- `worker/lib/extensions.mjs`: Loads optional parts from `extensions/<name>/`; `worker/lib/signin.mjs` and `web/signin-none.js` stand in when the check-in extension is absent. The program and its tests must pass without the folder; one that fails to load counts as absent.
+- `worker/lib/extension-store.mjs`: Optional parts installed from the console (`AI 工具 → 插件 → 可选功能`). `CATALOG` names the repository and the exact commit; nothing else can be installed. After changing `extensions/signin`, publish it to its repository first, then put that commit here.
 - `worker/lib/lang.mjs` & `web/i18n-en*.js`: Language choice (`ui.locale`) and the English dictionaries shared by the web pages and the command line. New Chinese text needs an English entry; `node scripts/i18n-scan.mjs` lists what is missing.
 - `worker/lib/upgrade.mjs`: Safe upgrade via temporary worktree `.mjs` syntax + `doctor` validation (refreshes installed skills).
 - `worker/triggers/`: `bell-sse.mjs` (with 5-min `safetySyncMs` patrol) and `direct.mjs` (ETag polling).

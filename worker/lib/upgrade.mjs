@@ -37,11 +37,16 @@ async function fetchOrigin(repoRoot, branch) {
   try {
     remoteUrl = gitExec(repoRoot, ['remote', 'get-url', 'origin']).trim();
   } catch { /* ignore */ }
+  await fetchRef(repoRoot, 'origin', branch, { remoteUrl, failed: '没更新成', args: [] });
+}
+
+// Uses the way to GitHub that works here, and the gh sign-in for a private repository.
+export async function fetchRef(repoRoot, remote, ref, { remoteUrl = remote, failed = '没下载成', args = ['--depth', '1'], timeoutMs = 12_000 } = {}) {
   try {
     await runWithNetworkFallbackAsync(extra => gitExecAsync(
       repoRoot,
-      ['fetch', '-q', 'origin', branch],
-      { env: extra, timeoutMs: 12_000 }
+      ['fetch', '-q', ...args, remote, ref],
+      { env: extra, timeoutMs }
     ), remoteUrl);
   } catch (err) {
     const msg = `${err?.stderr ?? ''} ${err?.message ?? ''}`;
@@ -50,12 +55,12 @@ async function fetchOrigin(repoRoot, branch) {
       const helper = `!${JSON.stringify(ghBin)} auth git-credential`;
       await runWithNetworkFallbackAsync(extra => gitExecAsync(
         repoRoot,
-        ['-c', 'credential.helper=', '-c', `credential.helper=${helper}`, 'fetch', '-q', 'origin', branch],
-        { env: extra, timeoutMs: 12_000 }
+        ['-c', 'credential.helper=', '-c', `credential.helper=${helper}`, 'fetch', '-q', ...args, remote, ref],
+        { env: extra, timeoutMs }
       ), remoteUrl);
       return;
     }
-    throw new Error(`没更新成：${explainGitError(err, { repo: remoteUrl.replace(/^https:\/\/([^@/]*@)?github\.com\/|\.git$/g, ''), branch })}`, { cause: err });
+    throw new Error(`${failed}：${explainGitError(err, { repo: remoteUrl.replace(/^https:\/\/([^@/]*@)?github\.com\/|\.git$/g, ''), branch: ref })}`, { cause: err });
   }
 }
 

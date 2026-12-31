@@ -209,7 +209,7 @@ test('a spare GitHub address is reached through a loopback relay, and given up w
     assert.ok(Date.now() - started < 5000, 'it must not hang');
     mute.close();
     // What different versions of git say when the relay gives up; the next address then gets its turn.
-    for (const said of ['gnutls_handshake() failed: The TLS connection was non-properly terminated.', 'Received HTTP code 502 from proxy after CONNECT', 'CONNECT tunnel failed, response 502', 'OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443', 'schannel: failed to receive handshake, SSL/TLS connection failed']) {
+    for (const said of ['gnutls_handshake() failed: The TLS connection was non-properly terminated.', 'Received HTTP code 502 from proxy after CONNECT', 'CONNECT tunnel failed, response 502', 'OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443', 'schannel: failed to receive handshake, SSL/TLS connection failed', 'schannel: server closed abruptly (missing close_notify)']) {
       assert.equal(isOfflineError(new Error(`fatal: unable to access 'https://github.com/a/b.git/': ${said}`)), true, said);
     }
 

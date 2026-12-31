@@ -544,6 +544,8 @@ function openPluginsModal() {
     url: p => apiUrl(p, node),
     toast: showToast,
     onChange: () => { refresh(); if (document.getElementById('cliModal').open) loadEnvironment(); },
+    restart: () => restartService({ reload: node === 'local', targetNode: node }),
+    hasPage: id => id !== 'signin' || Boolean(document.getElementById('btnSigninMenu')),
   });
 }
 document.getElementById('pluginsModal').addEventListener('close', () => pluginsView?.stop());

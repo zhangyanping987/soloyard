@@ -54,6 +54,7 @@ import {
   explainGitError,
   gitExec,
   gitExecAsync,
+  isOfflineError,
   listActiveClaims,
   readBranchTip,
   readClaim,
@@ -104,6 +105,8 @@ const RECENT_EVENT_TYPES = new Set(['run_start', 'run_end', 'dispatch_error', 'e
 function toRecentEvent(e) {
   const failedSignal = e?.event === 'signal' && e.outcome === 'error';
   if (!failedSignal && !RECENT_EVENT_TYPES.has(e?.event)) return null;
+  // A line that dropped is an alert while it lasts; here it would only push out what the AIs did.
+  if ((failedSignal || e.event === 'evaluate_error') && (/连不上 GitHub/.test(e.error) || isOfflineError({ message: e.error }))) return null;
   const { ts, event, repo, task, title, role, cli, status, outcome, verdict, error, question, continued } = e;
   const note = event === 'review_skipped' ? String(e.note ?? '').slice(0, 300) : undefined;
   return { ts, event, repo, task, title, role, cli, status, outcome, verdict, error, question, continued, note };
@@ -1565,7 +1568,7 @@ export class FleetRunner {
   // Short, secret-free history for the console: what started, finished, or went wrong.
   _loadRecentEvents() {
     try {
-      const lines = fs.readFileSync(path.join(this.dataDir, 'audit.log'), 'utf8').trimEnd().split('\n').slice(-200);
+      const lines = fs.readFileSync(path.join(this.dataDir, 'audit.log'), 'utf8').trimEnd().split('\n').slice(-1000);
       return lines.map(l => { try { return toRecentEvent(JSON.parse(l)); } catch { return null; } }).filter(Boolean).slice(-RECENT_EVENTS_MAX);
     } catch { return []; }
   }
@@ -2285,6 +2288,7 @@ export class FleetRunner {
   applyPlugin(...args) { return cliOps.applyPlugin(this, ...args); }
   importPlugin(...args) { return cliOps.importPlugin(this, ...args); }
   removePlugin(...args) { return cliOps.removePlugin(this, ...args); }
+  setExtension(...args) { return cliOps.setExtension(this, ...args); }
   startCliInstall(...args) { return cliOps.startCliInstall(this, ...args); }
   startSelfCheck(...args) { return cliOps.startSelfCheck(this, ...args); }
   _drainSelfCheck(...args) { return cliOps.drainSelfCheck(this, ...args); }

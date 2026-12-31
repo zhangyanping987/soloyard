@@ -20,7 +20,7 @@ export const SPARE_GITHUB_IPS = [
   '140.82.112.3',
 ];
 
-const OFFLINE_RE = /failed to connect|from proxy after CONNECT|CONNECT tunnel failed|too slow|没有响应|couldn't connect|could not (resolve|connect)|timed? ?out|connection (was )?reset|HTTP\/2 stream|recv (failure|error)|SSL_ERROR|SSL_connect|TLS connect|empty reply|early EOF|unexpected eof|gnutls_handshake|SSL\/TLS connection failed|unexpected disconnect|RPC failed|error: 5\d\d/i;
+const OFFLINE_RE = /failed to connect|from proxy after CONNECT|CONNECT tunnel failed|too slow|没有响应|couldn't connect|could not (resolve|connect)|timed? ?out|connection (was )?reset|HTTP\/2 stream|recv (failure|error)|SSL_ERROR|SSL_connect|TLS connect|empty reply|closed abruptly|early EOF|unexpected eof|gnutls_handshake|SSL\/TLS connection failed|unexpected disconnect|RPC failed|error: 5\d\d/i;
 const GIT_AUTH_ERR_RE = /could not read Username|Authentication failed|terminal prompts disabled|invalid username or password|\b401\b|\b403\b/i;
 
 function isAuthError(err) {

@@ -139,6 +139,19 @@ export async function handleToolRoutes(req, res, url, route, { runner, sendJson,
     }
   }
 
+  // Installs only what this version of the program names, so the main computer may ask for it like for an update.
+  if ((route === '/api/extensions/install' || route === '/api/extensions/remove') && req.method === 'POST') {
+    if (!runner?.setExtension) return reply(400, { error: '现在不能改' });
+    const body = await readJsonBody(req);
+    try {
+      return reply(200, await runner.setExtension({
+        id: String(body?.id ?? ''), seen: String(body?.seen ?? ''), install: route === '/api/extensions/install',
+      }, { source: String(req.headers['x-af-source'] || 'ui') }));
+    } catch (err) {
+      return reply(400, { error: err?.message ?? '没成功' });
+    }
+  }
+
   if (route === '/api/environment/install' && req.method === 'POST') {
     if (!runner?.startEnvInstall) return reply(400, { error: '现在不能安装' });
     const body = await readJsonBody(req).catch(() => ({}));
