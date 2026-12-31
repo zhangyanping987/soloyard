@@ -1,0 +1,42 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "kilo",
+  "label": "Kilo Code",
+  "about": "开源的写代码 AI",
+  "untested": true,
+  "install": {
+    "npm": "@kilocode/cli",
+    "bin": [
+      "kilo"
+    ],
+    "by": "Kilo 官方 npm 包"
+  },
+  "tools": {
+    "kilo": {
+      "displayName": "Kilo Code",
+      "binaries": [
+        "kilo"
+      ],
+      "args": [
+        "run",
+        "--auto",
+        "--dir",
+        "{workdir}",
+        "--model",
+        "{model}",
+        "--variant",
+        "{effort}",
+        "{prompt}"
+      ],
+      "login": {
+        "args": [
+          "auth",
+          "login"
+        ],
+        "command": "kilo auth login",
+        "env": [],
+        "mode": "url"
+      }
+    }
+  }
+}

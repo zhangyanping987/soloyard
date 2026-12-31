@@ -1,0 +1,39 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "copilot",
+  "label": "GitHub Copilot",
+  "about": "GitHub 的写代码 AI，VS Code 里带的也算",
+  "apps": [
+    "GitHub Copilot",
+    "VS Code 里的 GitHub Copilot"
+  ],
+  "install": {
+    "npm": "@github/copilot",
+    "bin": [
+      "copilot"
+    ],
+    "sizeMb": 260,
+    "by": "GitHub 官方 npm 包"
+  },
+  "tools": {
+    "copilot": {
+      "login": {
+        "args": [
+          "login",
+          "--device-code"
+        ],
+        "command": "copilot login --device-code",
+        "env": [
+          "COPILOT_GITHUB_TOKEN"
+        ],
+        "mode": "url"
+      },
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    }
+  }
+}

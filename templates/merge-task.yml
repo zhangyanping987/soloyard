@@ -1,0 +1,293 @@
+# Serial merge gate for soloyard task/* branches: `verify` re-runs the tests without write access, then `merge-task` merges.
+# Runs on GitHub-hosted ubuntu-latest (~2 min per task; GitHub Pro provides 3,000 min/month).
+# Anti-loop reminder: if you use a dedicated Merge GitHub App to bypass Rulesets,
+# add `if: github.actor != '<merge-app-slug>[bot]'` to any workflow listening on pushes to the target branch.
+name: Merge Agent Task
+
+on:
+  push:
+    branches: ['task/*']
+
+concurrency:
+  group: merge-task-${{ github.repository }}-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+env:
+  GIT_LFS_SKIP_SMUDGE: '1'
+  # Finished work goes into this branch, and the policy and plan.md are read from it. `setup-repo --branch` writes it.
+  TARGET_BRANCH: 'dev'
+
+jobs:
+  # Task code runs here, so this job gets a read-only token that is never written to disk.
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      tests: ${{ steps.run.outputs.tests }}
+      base: ${{ steps.run.outputs.base }}
+    steps:
+      - name: Checkout task branch (LFS skipped)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          lfs: false
+          persist-credentials: false
+
+      - name: Re-run tests with the trusted policy from the target branch
+        id: run
+        run: |
+          STATUS=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(".worker-envelope.json", "utf8")).status ?? "")')
+          if [ "$STATUS" != "done" ] && [ "$STATUS" != "partial" ]; then
+            echo "Task status is ${STATUS:-unknown}; no tests to run."
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/af-gate"
+          git show "origin/${TARGET_BRANCH}:.github/scripts/merge-finish.mjs" > "$RUNNER_TEMP/af-gate/merge-finish.mjs"
+          git show "origin/${TARGET_BRANCH}:.agent-fleet/policy.json" > "$RUNNER_TEMP/af-gate/policy.json"
+          # What gets tested is what would be merged: this work together with everything merged before it.
+          echo "base=$(git rev-parse "origin/${TARGET_BRANCH}")" >> "$GITHUB_OUTPUT"
+          if ! git -c user.name=agent-fleet -c user.email=agent-fleet@local merge -q --no-edit "origin/${TARGET_BRANCH}"; then
+            git merge --abort
+            echo "tests=conflict" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          node "$RUNNER_TEMP/af-gate/merge-finish.mjs" --run-ci-tests --policy "$RUNNER_TEMP/af-gate/policy.json"
+
+  merge-task:
+    needs: verify
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout task branch (LFS skipped)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          lfs: false
+
+      - name: Read envelope and verify fencing token & merge gate
+        id: gate
+        env:
+          ENVELOPE_HMAC_SECRET: ${{ secrets.ENVELOPE_HMAC_SECRET }}
+        run: |
+          cp .worker-envelope.json /tmp/envelope.json
+          TASK_ID=$(node -e '
+            const fs = require("fs");
+            const env = JSON.parse(fs.readFileSync("/tmp/envelope.json", "utf8"));
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `task=${env.task}\nepoch=${env.epoch}\nstatus=${env.status}\n`);
+            console.log(env.task ?? "");
+          ')
+          git fetch origin "+refs/heads/${TARGET_BRANCH}:refs/remotes/origin/${TARGET_BRANCH}"
+          # Load trusted gate scripts and policy from the target branch so task/* cannot tamper with its own gate.
+          mkdir -p /tmp/af-gate
+          git show "origin/${TARGET_BRANCH}:.github/scripts/merge-gate.mjs" > /tmp/af-gate/merge-gate.mjs
+          git show "origin/${TARGET_BRANCH}:.github/scripts/merge-finish.mjs" > /tmp/af-gate/merge-finish.mjs
+          git show "origin/${TARGET_BRANCH}:.agent-fleet/policy.json" > /tmp/af-gate/policy.json
+          CLAIM_EPOCH=""
+          CLAIM_SHA=""
+          rm -f /tmp/claim.json
+          if [ -n "$TASK_ID" ] && git fetch origin "+refs/claims/${TASK_ID}:refs/claims/${TASK_ID}" 2>/dev/null; then
+            CLAIM_SHA=$(git rev-parse --verify "refs/claims/${TASK_ID}" 2>/dev/null || echo "")
+            git log -1 --format=%B "refs/claims/${TASK_ID}" > /tmp/claim.json
+            CLAIM_EPOCH=$(node -e 'const fs=require("fs");try{console.log(JSON.parse(fs.readFileSync("/tmp/claim.json","utf8")).epoch??"")}catch{}')
+          fi
+          echo "claim_sha=${CLAIM_SHA}" >> "$GITHUB_OUTPUT"
+          echo "CLAIM_EPOCH=${CLAIM_EPOCH}"
+          # Without quotepath=false, a path with Chinese in it is written as escapes and no rule matches it.
+          git -c core.quotepath=false diff --no-renames --name-status "origin/${TARGET_BRANCH}...HEAD" > /tmp/changes.tsv
+          DIFF_BYTES=$(git diff "origin/${TARGET_BRANCH}...HEAD" | wc -c)
+          GATE_ARGS=(--envelope /tmp/envelope.json --policy /tmp/af-gate/policy.json --changes /tmp/changes.tsv --claim-epoch "$CLAIM_EPOCH" --branch "${GITHUB_REF_NAME}" --diff-bytes "$DIFF_BYTES" --target "$TARGET_BRANCH" --block-on-violation)
+          if [ -f /tmp/claim.json ]; then
+            GATE_ARGS+=(--claim-json /tmp/claim.json)
+          fi
+          node /tmp/af-gate/merge-gate.mjs "${GATE_ARGS[@]}"
+
+      - name: Apply test result (failed tests block the task instead of merging it)
+        id: tested
+        run: >-
+          node /tmp/af-gate/merge-finish.mjs --apply-verify "${{ needs.verify.result }}"
+          --tests "${{ needs.verify.outputs.tests || 'skipped' }}" --policy /tmp/af-gate/policy.json --envelope /tmp/envelope.json
+
+      - name: Merge into the target branch, update plan.md (CAS retry x8), and clean claim
+        id: merge
+        if: ${{ steps.tested.outputs.status == 'done' || steps.tested.outputs.status == 'partial' }}
+        run: |
+          TASK_BRANCH="${GITHUB_REF_NAME}"
+          TASK_ID="${{ steps.gate.outputs.task }}"
+          git config user.name "agent-fleet-merger[bot]"
+          git config user.email "agent-fleet-merger[bot]@users.noreply.github.com"
+
+          git rm -f .worker-envelope.json
+          git commit -q -m "chore: strip handover envelope for task #${TASK_ID} [auto-merge]"
+          CLEAN_SHA=$(git rev-parse HEAD)
+
+          for attempt in 1 2 3 4 5 6 7 8; do
+            git fetch origin "+refs/heads/${TARGET_BRANCH}:refs/remotes/origin/${TARGET_BRANCH}"
+            git checkout -B merge-target "origin/${TARGET_BRANCH}"
+            # Asked again every time: while the tests ran, the task can have gone to another run, or been dropped.
+            CLAIM_SHA=""
+            if [ -n "${{ steps.gate.outputs.claim_sha }}" ]; then
+              HELD=0
+              CLAIM_SHA=$(node /tmp/af-gate/merge-finish.mjs --holds-claim --envelope /tmp/envelope.json) || HELD=$?
+              if [ "$HELD" = "1" ]; then
+                echo "::error::Task #${TASK_ID} belongs to another run now; this result was not merged."
+                exit 1
+              elif [ "$HELD" != "0" ]; then
+                sleep $((attempt + RANDOM % 3))
+                continue
+              fi
+            fi
+            if ! REASON=$(node /tmp/af-gate/merge-finish.mjs --can-merge plan.md --envelope /tmp/envelope.json); then
+              echo "::warning::Task #${TASK_ID} not merged: ${REASON}"
+              node /tmp/af-gate/merge-finish.mjs --mark-blocked "${REASON:-没有合并}" --envelope /tmp/envelope.json
+              echo "conflict=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            TESTED="${{ needs.verify.outputs.base }}"
+            # Other tests, other limits or somebody else to merge it: the check made by the old rules says nothing any more.
+            if [ -n "$TESTED" ] && ! git diff --quiet "$TESTED" "origin/${TARGET_BRANCH}" -- .agent-fleet/policy.json; then
+              if grep -Eq '"mergeBy"[[:space:]]*:[[:space:]]*"computer"' .agent-fleet/policy.json; then
+                echo "::error::Task #${TASK_ID} is left for the computer that merges this project now."
+                exit 1
+              fi
+              node /tmp/af-gate/merge-finish.mjs --mark-blocked "测试的时候项目的合并规则改了，要按新规则重做，没有合并" --envelope /tmp/envelope.json
+              echo "conflict=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ -n "$TESTED" ] && ! git diff --quiet "$TESTED" "origin/${TARGET_BRANCH}" -- . ':(exclude)plan.md'; then
+              if ! node /tmp/af-gate/merge-finish.mjs --target-moved --policy /tmp/af-gate/policy.json --envelope /tmp/envelope.json; then
+                echo "conflict=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
+            if ! git merge --no-ff "${CLEAN_SHA}" -m "Merge ${TASK_BRANCH} (task #${TASK_ID}) [auto-merge]"; then
+              # Blocked rather than failed: a failed run leaves the task claimable, to be redone and conflict again.
+              echo "::warning::Merge conflict on task #${TASK_ID}; marking it blocked."
+              git merge --abort
+              node /tmp/af-gate/merge-finish.mjs --mark-blocked "和别人刚合并的改动冲突，没有合并" --envelope /tmp/envelope.json
+              echo "conflict=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            node /tmp/af-gate/merge-finish.mjs --update-plan plan.md --envelope /tmp/envelope.json
+            if [ -n "$(git status --porcelain plan.md)" ]; then
+              git add plan.md
+              git commit -q -m "docs(plan): mark task #${TASK_ID} complete [auto-merge]"
+            fi
+            # One push: either the merge goes in and the claim is given back, or neither happens.
+            RELEASE=()
+            if [ -n "$CLAIM_SHA" ]; then
+              RELEASE=(--force-with-lease="refs/claims/${TASK_ID}:${CLAIM_SHA}" ":refs/claims/${TASK_ID}")
+            fi
+            if git push --atomic "${RELEASE[@]:0:1}" origin "merge-target:refs/heads/${TARGET_BRANCH}" "${RELEASE[@]:1}"; then
+              git push origin --force-with-lease="refs/heads/${TASK_BRANCH}:${GITHUB_SHA}" ":refs/heads/${TASK_BRANCH}" || true
+              echo "merged_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep $((attempt + RANDOM % 3))
+          done
+          echo "::error::Push to ${TARGET_BRANCH} failed after 8 attempts."
+          exit 1
+
+      - name: Handle blocked task (update plan.md without merging code)
+        if: ${{ steps.tested.outputs.status == 'blocked' || steps.merge.outputs.conflict == 'true' }}
+        run: |
+          TASK_ID="${{ steps.gate.outputs.task }}"
+          git config user.name "agent-fleet-merger[bot]"
+          git config user.email "agent-fleet-merger[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5 6 7 8; do
+            git fetch origin "+refs/heads/${TARGET_BRANCH}:refs/remotes/origin/${TARGET_BRANCH}"
+            git checkout -B blocked-target "origin/${TARGET_BRANCH}"
+            PUSH=()
+            LEASE=()
+            if [ -n "${{ steps.gate.outputs.claim_sha }}" ]; then
+              HELD=0
+              CLAIM_SHA=$(node /tmp/af-gate/merge-finish.mjs --holds-claim --envelope /tmp/envelope.json) || HELD=$?
+              if [ "$HELD" = "1" ]; then
+                echo "::error::Task #${TASK_ID} belongs to another run now; its row was left alone."
+                exit 1
+              elif [ "$HELD" != "0" ]; then
+                sleep $((attempt + RANDOM % 3))
+                continue
+              fi
+              # A computer merges this project now: it finds the work by its branch and its claim, and tests it by the new rules.
+              if grep -Eq '"mergeBy"[[:space:]]*:[[:space:]]*"computer"' .agent-fleet/policy.json; then
+                echo "::error::Task #${TASK_ID} is left for the computer that merges this project now."
+                exit 1
+              fi
+              LEASE=(--force-with-lease="refs/claims/${TASK_ID}:${CLAIM_SHA}")
+              PUSH=(":refs/claims/${TASK_ID}")
+            fi
+            node /tmp/af-gate/merge-finish.mjs --update-plan plan.md --envelope /tmp/envelope.json
+            if [ -n "$(git status --porcelain plan.md)" ]; then
+              git add plan.md
+              git commit -q -m "docs(plan): mark task #${TASK_ID} blocked [auto-merge]"
+              PUSH+=("blocked-target:refs/heads/${TARGET_BRANCH}")
+            fi
+            # One push: the row only changes while the claim is still ours.
+            if [ "${#PUSH[@]}" = "0" ] || git push --atomic "${LEASE[@]}" origin "${PUSH[@]}"; then
+              # Keep the work for repair under another name: a redo may need task/N-e1 itself. Only after the push above, and the
+              # branch only goes while it is still this very commit: another run can have pushed its own.
+              if git push origin "${GITHUB_SHA}:refs/heads/blocked/${TASK_ID}-${GITHUB_RUN_ID}"; then
+                git push origin --force-with-lease="refs/heads/${GITHUB_REF_NAME}:${GITHUB_SHA}" ":refs/heads/${GITHUB_REF_NAME}" || true
+              else
+                echo "::warning::The work of task #${TASK_ID} could not be copied to blocked/; it is still on ${GITHUB_REF_NAME}."
+              fi
+              exit 0
+            fi
+            sleep $((attempt + RANDOM % 3))
+          done
+          echo "::error::Could not mark task #${TASK_ID} blocked after 8 attempts."
+          exit 1
+
+      # A late result keeps its files under another name, so the run that has the task now can use task/N-eM itself.
+      - name: Move a late result out of the way
+        if: ${{ failure() && steps.gate.outputs.task != '' }}
+        run: |
+          HELD=0
+          node /tmp/af-gate/merge-finish.mjs --holds-claim --envelope /tmp/envelope.json || HELD=$?
+          if [ "$HELD" = "1" ] && git ls-remote --exit-code origin "refs/heads/${GITHUB_REF_NAME}" > /dev/null \
+              && git push origin "${GITHUB_SHA}:refs/heads/late/${{ steps.gate.outputs.task }}-${GITHUB_RUN_ID}"; then
+            git push origin --force-with-lease="refs/heads/${GITHUB_REF_NAME}:${GITHUB_SHA}" ":refs/heads/${GITHUB_REF_NAME}" || true
+          fi
+
+      - name: Post Proof of Work card to notify PR
+        if: ${{ steps.gate.outputs.task != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node /tmp/af-gate/merge-finish.mjs --notify --envelope /tmp/envelope.json
+
+      - name: Optional HMAC re-notification to bell-relay (prevents missed webhooks)
+        if: ${{ always() }}
+        env:
+          RELAY_HOOK_URL: ${{ secrets.RELAY_HOOK_URL }}
+          RELAY_WEBHOOK_SECRET: ${{ secrets.RELAY_WEBHOOK_SECRET }}
+          NOTIFY_SHA: ${{ steps.merge.outputs.merged_sha || github.sha }}
+        run: |
+          node -e '
+            const crypto = require("crypto");
+            const url = process.env.RELAY_HOOK_URL;
+            const secret = process.env.RELAY_WEBHOOK_SECRET;
+            if (!url || !secret) process.exit(0);
+            async function send() {
+              const body = JSON.stringify({ repo: process.env.GITHUB_REPOSITORY, sha: process.env.NOTIFY_SHA });
+              const sig = "sha256=" + crypto.createHmac("sha256", secret).update(body).digest("hex");
+              for (const wait of [0, 2000, 6000]) {
+                if (wait) await new Promise(r => setTimeout(r, wait));
+                try {
+                  const res = await fetch(url, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json", "X-Hub-Signature-256": sig },
+                    body,
+                  });
+                  if (res.ok) return;
+                } catch {}
+              }
+            }
+            send();
+          '

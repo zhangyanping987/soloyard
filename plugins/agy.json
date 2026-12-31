@@ -1,0 +1,39 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "agy",
+  "label": "Antigravity",
+  "about": "Google 的写代码 AI",
+  "apps": [
+    "Antigravity",
+    "Google Antigravity",
+    "Antigravity IDE"
+  ],
+  "install": {
+    "script": {
+      "posix": "https://antigravity.google/cli/install.sh",
+      "win32": "https://antigravity.google/cli/install.ps1"
+    },
+    "bin": [
+      "agy"
+    ],
+    "by": "Google 官方安装程序"
+  },
+  "tools": {
+    "agy": {
+      "login": {
+        "args": [
+          "login"
+        ],
+        "command": "agy login",
+        "env": [],
+        "mode": "url"
+      },
+      "models": {
+        "args": [
+          "models"
+        ],
+        "line": "^(?<id>[\\w.-]+)\\t(?<name>.+)$"
+      }
+    }
+  }
+}

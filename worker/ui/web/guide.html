@@ -1,0 +1,639 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Soloyard · 安装向导与手册</title>
+  <link rel="stylesheet" href="/style.css" />
+  <style>
+    .guide-shell {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 18px 20px 44px;
+      display: grid;
+      grid-template-columns: 224px minmax(0, 1fr);
+      gap: 20px;
+      align-items: start;
+    }
+    .guide-nav {
+      position: sticky;
+      top: 66px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .guide-nav-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--muted);
+      padding: 4px 10px 6px;
+      letter-spacing: 0.02em;
+    }
+    .guide-nav a {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 500;
+      white-space: nowrap;
+      transition: background 140ms ease, color 140ms ease;
+    }
+    .guide-nav a:hover, .guide-nav a.active {
+      background: var(--soft);
+      color: var(--primary);
+    }
+    .guide-main {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      min-width: 0;
+      max-width: none;
+      margin: 0;
+      padding: 0;
+    }
+    .guide-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+      scroll-margin-top: 72px;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .guide-card h2 {
+      margin: 0 0 6px;
+      font-size: 17px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .guide-sub {
+      margin: 0 0 14px;
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.55;
+    }
+    .guide-row-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .guide-row-head h2 { margin: 0; }
+
+    /* Setup Wizard */
+    .wiz-modes {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .wiz-modes.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .wiz-mode-card {
+      text-align: left;
+      background: var(--surface);
+      border: 1.5px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      cursor: pointer;
+      color: var(--fg);
+      transition: border-color 140ms ease, background 140ms ease;
+      min-width: 0;
+      white-space: normal;
+      height: auto;
+      align-items: stretch;
+    }
+    .wiz-mode-card:hover { border-color: var(--border-strong); }
+    .wiz-mode-card.active {
+      border-color: var(--primary);
+      background: var(--soft);
+    }
+    .wiz-mode-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 13.5px;
+      flex-wrap: wrap;
+    }
+    .wiz-mode-desc {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.45;
+      font-weight: 400;
+    }
+    .wiz-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--fg);
+    }
+    .wiz-chip b { color: var(--muted); font-weight: 600; }
+    /* One step per page, like a desktop installer. The manual is a separate view. */
+    body[data-view="wizard"] .guide-nav,
+    body[data-view="wizard"] .guide-card,
+    body[data-view="manual"] .wiz-window,
+    body[data-view="manual"] .only-wizard { display: none; }
+    body[data-view="wizard"] .guide-shell { grid-template-columns: minmax(0, 960px); justify-content: center; padding-top: 32px; }
+    .wiz-window { display: grid; grid-template-columns: 220px minmax(0, 1fr); background: var(--card); border: 1px solid var(--border); border-radius: 16px; overflow: hidden; box-shadow: var(--shadow); min-height: 560px; }
+    .wiz-rail { background: var(--surface); border-right: 1px solid var(--border); padding: 22px 14px; }
+    .wiz-rail-title { font-size: 14px; font-weight: 700; padding: 0 8px 14px; }
+    .wiz-stepper { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+    .wiz-step-pill { width: 100%; display: flex; align-items: center; justify-content: flex-start; gap: 10px; padding: 8px; border: none; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; text-align: left; white-space: normal; }
+    .wiz-step-pill:hover { background: var(--soft); }
+    .wiz-step-pill.active { color: var(--fg); font-weight: 600; background: var(--soft); }
+    .wiz-step-num { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 22px; height: 22px; border-radius: 999px; font-size: 11px; font-weight: 700; border: 1px solid var(--border-strong); color: var(--muted); }
+    .wiz-step-pill.active .wiz-step-num { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .wiz-step-pill.st-ok:not(.active) .wiz-step-num { background: var(--ok-bg); border-color: var(--ok); color: var(--ok); }
+    .wiz-page { display: flex; flex-direction: column; min-width: 0; }
+    .wiz-panel { flex: 1; padding: 26px 28px; min-width: 0; max-width: 100%; outline: none; }
+    .wiz-mobile-progress { display: none; }
+    .wiz-panel .wiz-modes { grid-template-columns: 1fr; }
+    .wiz-choice { display: flex; align-items: flex-start; gap: 10px; margin: 16px 0; font-size: 13px; line-height: 1.5; cursor: pointer; }
+    .wiz-field { display: flex; flex-direction: column; gap: 6px; margin: 16px 0; font-size: 13px; font-weight: 600; max-width: 360px; }
+    .wiz-field small { font-weight: 400; color: var(--muted); font-size: 12px; line-height: 1.5; }
+    .wiz-done-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+    .wiz-done-row small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+    .wiz-panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .wiz-panel-head h2 { margin: 0; font-size: 19px; outline: none; }
+    .wiz-kv-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .wiz-kv {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .wiz-kv span { font-size: 11.5px; color: var(--muted); }
+    .wiz-kv b { font-size: 12.5px; color: var(--fg); }
+    .wiz-kv code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      word-break: break-all;
+    }
+    .wiz-form-row {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      margin-bottom: 10px;
+    }
+    .wiz-form-row label {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+      color: var(--muted);
+      flex: 1;
+      min-width: 150px;
+    }
+    .wiz-form-row input, .wiz-form-row select {
+      width: 100%;
+      box-sizing: border-box;
+    }
+    .wiz-form-col {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 6px;
+    }
+    .wiz-btn-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-top: 8px;
+    }
+    .wiz-chk {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12.5px;
+      color: var(--fg);
+      cursor: pointer;
+    }
+    .wiz-banner {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 9px 12px;
+      border-radius: 9px;
+      font-size: 12.5px;
+      margin-bottom: 10px;
+      border: 1px solid var(--border);
+      background: var(--card);
+    }
+    .wiz-banner.ok { background: var(--ok-bg); border-color: var(--ok); color: var(--fg); }
+    .wiz-banner.warn { background: var(--warn-bg); border-color: var(--warn); color: var(--fg); }
+    .wiz-banner.bad { background: var(--bad-bg); border-color: var(--bad); color: var(--fg); }
+    .wiz-list-row, .wiz-cli-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      margin-top: 6px;
+      min-width: 0;
+    }
+    .wiz-cli-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+    .wiz-inline-cmd { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .wiz-device-box {
+      margin-top: 8px;
+      padding: 9px 11px;
+      border-radius: 8px;
+      background: var(--card);
+      border: 1px solid var(--primary);
+      font-size: 12.5px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .wiz-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 15px;
+      letter-spacing: 0.08em;
+      color: var(--primary);
+    }
+    .wiz-details {
+      margin-top: 10px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .wiz-details summary { cursor: pointer; font-weight: 600; color: var(--fg); }
+    .wiz-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 28px; border-top: 1px solid var(--border); background: var(--surface); }
+    .wiz-foot-right { display: flex; gap: 8px; }
+    .wiz-foot button { min-width: 88px; justify-content: center; }
+
+    /* Interactive Topology */
+    .node-box { transition: stroke-width 0.15s ease; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .badge.ok { background: var(--ok-bg); color: var(--ok); }
+    .badge.warn { background: var(--warn-bg); color: var(--warn); }
+    .badge.bad { background: var(--bad-bg); color: var(--bad); }
+    .badge.idle { background: var(--soft); color: var(--primary); }
+
+    /* Grids & Cards */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .sub-box {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+    .sub-box.rec {
+      border: 1.5px solid var(--primary);
+      background: var(--soft);
+    }
+    .sub-box h3 {
+      margin: 0;
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .sub-box p, .sub-box li {
+      margin: 0;
+      font-size: 12.5px;
+      color: var(--muted);
+      line-height: 1.55;
+    }
+    .sub-box ul, .sub-box ol {
+      margin: 2px 0 0;
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    /* Tables */
+    .tbl-wrap { overflow-x: auto; max-width: 100%; }
+    table.g-tbl {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    table.g-tbl th, table.g-tbl td {
+      padding: 8px 10px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+      line-height: 1.5;
+    }
+    table.g-tbl th {
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 12px;
+      background: var(--surface);
+      white-space: nowrap;
+    }
+    table.g-tbl tr:last-child td { border-bottom: none; }
+    table.g-tbl code, .sub-box code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 1px 5px;
+      border-radius: 5px;
+      color: var(--fg);
+    }
+
+    /* Code blocks */
+    .code-box {
+      position: relative;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 64px 9px 11px;
+      overflow-x: auto;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .code-box pre {
+      margin: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      line-height: 1.55;
+      color: var(--fg);
+      white-space: pre;
+    }
+    .copy-btn {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      padding: 2px 8px;
+      font-size: 11.5px;
+      border-radius: 6px;
+    }
+
+    /* Checklist */
+    .progress-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .progress-track {
+      flex: 1;
+      height: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      background: var(--ok);
+      transition: width 220ms ease;
+    }
+
+    @media (max-width: 960px) {
+      .wiz-modes, .wiz-kv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 760px) {
+      .wiz-window { grid-template-columns: 1fr; min-height: calc(100vh - 120px); }
+      .wiz-rail { display: none; }
+      .wiz-mobile-progress { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px 0; font-size: 12px; color: var(--muted); }
+    }
+    @media (max-width: 900px) {
+      .guide-shell {
+        grid-template-columns: 1fr;
+        padding: 12px 14px 36px;
+        gap: 12px;
+      }
+      .guide-nav {
+        position: static;
+        flex-direction: row;
+        overflow-x: auto;
+        padding: 6px;
+      }
+      .guide-nav-title { display: none; }
+    }
+    @media (max-width: 640px) {
+      .grid-2, .wiz-modes, .wiz-kv-grid { grid-template-columns: 1fr; }
+      .guide-card { padding: 14px; }
+      .wiz-panel { padding: 18px 16px; }
+      .wiz-foot { padding: 12px 16px; position: sticky; bottom: 0; }
+    }
+    .how { list-style: none; counter-reset: how; margin: 0 0 10px; padding: 0; display: grid; gap: 10px; }
+    .how li { counter-increment: how; display: grid; grid-template-columns: 28px 112px 1fr; gap: 10px; align-items: baseline; font-size: 13.5px; line-height: 1.6; }
+    .how li::before { content: counter(how); width: 24px; height: 24px; border-radius: 50%; background: var(--soft); color: var(--primary); font-weight: 700; font-size: 12.5px; display: inline-flex; align-items: center; justify-content: center; }
+    .how span { color: var(--muted); }
+    @media (max-width: 640px) { .how li { grid-template-columns: 28px 1fr; } .how span { grid-column: 2; } }
+    .g-tbl td:first-child { width: 28%; min-width: 108px; }
+  </style>
+</head>
+<body data-view="wizard">
+<header>
+  <div class="header-left">
+    <div class="brand">
+      <span class="brand-mark">S</span>
+      <span>Soloyard</span>
+    </div>
+  </div>
+  <div class="actions">
+    <a href="/" id="btnBackToBoard" style="text-decoration:none;"><button type="button">先去控制台</button></a>
+    <button type="button" id="btnTheme">主题：自动</button>
+    <button type="button" id="btnLang" class="ghost" aria-label="Switch language" title="Switch language / 切换语言">EN</button>
+    <a href="#manual" class="only-wizard" style="text-decoration:none;"><button type="button">使用手册</button></a>
+    <button type="button" id="btnRunCheck">重新检测</button>
+  </div>
+</header>
+<div class="toast" id="toast"></div>
+
+<div class="guide-shell">
+  <nav class="guide-nav" aria-label="手册目录">
+    <a href="#sec-wizard">← 安装向导</a>
+    <a href="#sec-how" class="active">它是怎么干活的</a>
+    <a href="#sec-daily">平时怎么用</a>
+    <a href="#sec-words">页面上的词</a>
+    <a href="#sec-faq">出问题怎么办</a>
+    <a href="#sec-cli">命令（会用终端的人看）</a>
+  </nav>
+
+  <main class="guide-main">
+    <!-- Section 1: Interactive Auto-Detecting Setup Wizard -->
+    <section class="wiz-window" id="sec-wizard" aria-label="安装向导">
+      <div class="wiz-rail">
+        <div class="wiz-rail-title">安装 Soloyard</div>
+        <ol id="wizStepper" class="wiz-stepper"></ol>
+      </div>
+      <div class="wiz-page">
+        <div class="wiz-mobile-progress"><span id="wizProgLabel"></span><div class="progress-track"><div class="progress-fill" id="wizProgFill" style="width:0%;"></div></div></div>
+        <div id="wizPanel" class="wiz-panel" tabindex="-1"></div>
+        <div class="wiz-foot">
+          <button type="button" id="btnWizPrev">上一步</button>
+          <div class="wiz-foot-right">
+            <button type="button" id="btnWizSkip">先跳过</button>
+            <button type="button" class="primary" id="btnWizNext">下一步</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="guide-card" id="sec-how">
+      <h2>它是怎么干活的</h2>
+      <ol class="how">
+        <li><b>你派任务</b><span>在这个网页点“派任务”，或者在负责人会话里说一声。任务会写进项目的任务表。</span></li>
+        <li><b>电脑收到通知</b><span>几秒内，有对应岗位的电脑会收到，抢到的那台开始做。没有新任务时不会打开 AI，不花额度。</span></li>
+        <li><b>AI 干活</b><span>在单独的文件夹里改，看不到你电脑上的其他文件，也不能直接改正式代码。</span></li>
+        <li><b>自动检查</b><span>你选的那台电脑（免费）或者 GitHub 跑一遍测试，再看有没有改不该改的文件，通过才合并。</span></li>
+        <li><b>先由 AI 验收</b><span>项目里加了“项目负责人”岗位，它会先验；拿不准交给“总经理”岗位；都定不了才标“要你定”。没加这两个岗位就由你验。</span></li>
+      </ol>
+      <p class="guide-sub">云服务器只负责传通知和加密消息，看不到代码、任务内容和密码。它坏了也不会停工，只是接活变慢。</p>
+    </section>
+
+    <section class="guide-card" id="sec-daily">
+      <h2>平时怎么用</h2>
+      <div class="grid-2">
+        <div class="sub-box"><h3>派任务</h3><ul>
+          <li>“做什么”写一句话，“怎样算做好”写你会怎么检查。写得越具体，返工越少。</li>
+          <li>“谁来做”不确定就选“谁有空谁做”。</li>
+          <li>要按先后做的，在“更多要求”里填前面的任务号。</li></ul></div>
+        <div class="sub-box"><h3>验收</h3><ul>
+          <li>项目设置里加“项目负责人”“总经理”岗位，AI 会自己验收、写清查了什么；同一任务打回两次还不行就往上交。</li>
+          <li>要你管的都在首页最上面的“要你处理”：回答提问、拍板、看卡住的原因。那里空着就不用管。</li>
+          <li>有图片就勾选要留用的，再点“验收通过”。</li>
+          <li>不满意就写一句哪里要改，点“打回返工”。</li></ul></div>
+        <div class="sub-box"><h3>暂停</h3><ul>
+          <li>“⋯ → 暂停接活”：做到一半的会做完，新的不接。要继续，点页面顶上的“恢复接活”。</li>
+          <li>有好几台电脑时：先点上面的电脑名字，再点“⋯ → 暂停接活”，只停那一台。</li></ul></div>
+        <div class="sub-box"><h3>更新</h3><ul>
+          <li>“⋯ → 设置中心 → 安全与权限 → 检查更新”。更新前会先自检，不过就不换。</li>
+          <li>点上面的电脑名字，可以给别的电脑更新。</li></ul></div>
+        <div class="sub-box"><h3>简略和详细</h3><ul>
+          <li>简略：隐藏底部电脑卡片、资源条与最近动态，项目卡只显示一行紧凑状态，专心处理任务。</li>
+          <li>详细：展开完整电脑卡片与 RTT、集群并发与 AI 评分条、项目岗位标签、实时进度及备注预览、最近动态。</li></ul></div>
+        <div class="sub-box"><h3>更快的用法</h3><ul>
+          <li>Ctrl K 搜功能、任务、项目、电脑；N 派任务；/ 搜任务；D 切换简略和详细；V 切换看板和列表；R 刷新；? 看帮助。</li>
+          <li>列表里点表头可以排序，再点一次反过来，第三次恢复。</li></ul></div>
+      </div>
+    </section>
+
+    <section class="guide-card" id="sec-words">
+      <h2>页面上的词</h2>
+      <div class="tbl-wrap"><table class="g-tbl"><tbody>
+        <tr><td><b>岗位</b></td><td>一台电脑上的一个 AI 员工，例如“开发工程师1”。一个岗位一次只做一个任务。</td></tr>
+        <tr><td><b>AI 工具</b></td><td>真正干活的软件，例如豆包、WorkBuddy、Codex。</td></tr>
+        <tr><td><b>待验收</b></td><td>已经做完、通过自动检查、合并好了，等你确认。</td></tr>
+        <tr><td><b>叫得到</b></td><td>用网址触发的 AI（Grok Bot）收到了测试请求。它能不能推代码，要派个任务才知道；一直没交活时，打开它的对话看原因。</td></tr>
+        <tr><td><b>有事要问</b></td><td>AI 缺一个决定才停下的。项目里有负责人、总经理岗位时他们先答；标着“等你回答”的，点开选一个就行，答完它接着做。</td></tr>
+        <tr><td><b>卡住</b></td><td>没做成，要有人处理一下才能继续。</td></tr>
+        <tr><td><b>等着测试合并</b></td><td>AI 已经交活，正在自动检查，一般一两分钟。负责合并的电脑关着的话，会等到它开机。</td></tr>
+        <tr><td><b>重活</b></td><td>出图、打包这类很吃性能的任务，同一台电脑一次只做一个。</td></tr>
+        <tr><td><b>主电脑</b></td><td>你平时打开这个页面的那台，能看到其他电脑、给它们派任务。</td></tr>
+        <tr><td><b>设置中心</b></td><td>点「⋯ → 设置中心」：设备、AI 软件与模型、通知、安全与更新都在里面。切到“详细”还能调岗位、任务调度（熔断、每日限额）、验收与自动化。</td></tr>
+        <tr><td><b>死循环熔断与预算</b></td><td>任务连续出现相同报错、长时间无进展或大量删文件时自动停下并保留现场；还可设每日最多运行次数与总耗时，防止空转烧额度。</td></tr>
+        <tr><td><b>实时进度与证据包</b></td><td>任务运行中点开抽屉可看当前阶段（读代码 / 改代码 / 跑测试 / 收尾）与实时改动统计；完成后附带交付证据包（改动文件、测试退出码与适用检查清单）。</td></tr>
+      </tbody></table></div>
+    </section>
+
+    <section class="guide-card" id="sec-faq">
+      <div class="guide-row-head">
+        <h2>出问题怎么办</h2>
+        <input id="faqSearch" type="text" placeholder="搜索" style="max-width:220px;" />
+      </div>
+      <div class="tbl-wrap"><table class="g-tbl" id="faqTable"><tbody>
+        <tr><td><b>派了任务，一直没人做</b></td><td>先看首页有没有红色提醒。没有的话，看任务卡上写没写“等 #几”——它在等前面的任务。一个项目默认一次只做一个任务，免得改到同一处；想一起做，派任务时在“更多要求”里勾“可以和别的任务同时做”。</td></tr>
+        <tr><td><b>首页信息太多或太少</b></td><td>右上角切换“简略”和“详细”。简略隐藏电脑卡片、资源条和最近动态，只看项目一行状态与任务；详细展开所有节点 RTT、并发/AI 评分条、岗位标签、任务备注预览、实时阶段与最近动态。选了会记住。</td></tr>
+        <tr><td><b>想调熔断阈值、每日预算、沙箱或共享缓存</b></td><td>先切到“详细”，再点「⋯ → 设置中心 → 任务调度」，按需设置后保存（填 0 表示关闭该项）。沙箱在“安全与权限”里。</td></tr>
+        <tr><td><b>换了电脑或想清理旧工作区</b></td><td>点「⋯ → 设置中心 → 安全与权限 → 清理旧日志和没人用的文件夹」。还有没提交改动的会自动跳过，不会丢代码。</td></tr>
+        <tr><td><b>提醒说“读不到任务表”</b></td><td>这台电脑连不上 GitHub。会自动换线路重试，几分钟没好就检查网络；任务不会丢，页面上显示的是断开前的情况。</td></tr>
+        <tr><td><b>提醒说某个 AI 工具“暂停使用到几点”</b></td><td>这个工具刚才报了没登录或额度用完。处理好以后，点开这个 AI，点“测试能不能用”，通过就马上恢复，不用等到时间。</td></tr>
+        <tr><td><b>提醒说某个 AI“被平台拒绝，已停用”</b></td><td>账号可能受限了。它不会自己再试，免得情况更糟。先到它的官网看账号是否正常，再点“测试能不能用”，通过才恢复。</td></tr>
+        <tr><td><b>怎么少惹封号的风险</b></td><td>一个平台只用一个账号。“多账号”默认是关的，真要用，到“⋯ → 设置中心 → AI 软件与模型”里打开；打开后也别开“额度用完自动换账号”。</td></tr>
+        <tr><td><b>网页上报错了</b></td><td>先看旁边有没有“去登录”“打开 AI 工具”这类按钮，点了直接到能解决的地方。没有，或者还是不行，点“让 AI 处理”：它查原因，给出能点的修复或步骤；解决不了的，一点就能复制，发给你平时聊天的 AI。查过的都在“⋯ → 设置中心 → 通知与汇报 → 问题反馈”里。</td></tr>
+        <tr><td><b>任务“卡住”了</b></td><td>点开任务看原因。改好条件或者把要求写清楚，点“重新派出去”；也可以在下面选“换一个 AI 马上接手”。</td></tr>
+        <tr><td><b>提示“改动不符合仓库规则”</b></td><td>AI 改了不该改的文件（比如自动检查的配置），成果没有合并。确实需要改的话由人来改，否则写清楚不要动哪里，重新派。</td></tr>
+        <tr><td><b>提示“和别人刚合并的改动冲突”</b></td><td>两个任务改了同一个地方。点“重新派出去”，AI 会在最新的代码上重做。</td></tr>
+        <tr><td><b>一直显示“正在做”，但很久没动静</b></td><td>点开任务，点“放开这个任务”，别的电脑就能重新接。</td></tr>
+        <tr><td><b>某台电脑显示离线</b></td><td>看那台电脑有没有关机、睡眠、断网。都正常的话，在那台电脑上运行 <code>soloyard up</code>。</td></tr>
+        <tr><td><b>通知显示“断了”</b></td><td>连不上你的云服务器。不影响干活，只是变慢：每台电脑每 5 分钟会自己看一次有没有新任务。</td></tr>
+        <tr><td><b>新项目加好了，电脑却不接活</b></td><td>那台电脑还没有岗位。点上面的电脑名字切过去，在项目卡片上点“设置”，加一个岗位。</td></tr>
+        <tr><td><b>更新后没有自动重启（Windows）</b></td><td>双击开始菜单“启动”文件夹里的 AgentFleetWorker，或者重启电脑。</td></tr>
+        <tr><td><b>想看每个 AI 还剩多少额度</b></td><td>首页每台电脑下面都列着，点一个看详情；想一次刷新全部就点“⋯ → 账号与额度”。按各平台自己的算法显示百分比或积分，每次干完活更新，闲着时每 6 小时看一次；想马上看就点“全部刷新额度”。点开一个 AI 能看到它的额度明细、上次测试结果，登录、测试、停用也都在里面，别的电脑上的一样能操作。有的平台不提供查询，会写“读不到”，点开它再点“手动填”。</td></tr>
+        <tr><td><b>想让另一台电脑来做这个项目</b></td><td>在项目卡片上点“设置 → 搬到别的电脑”，选电脑。那边缺的 AI 工具可以当场换一个。会先在新电脑加好、能读到项目，才从原来的电脑移走。</td></tr>
+        <tr><td><b>换新电脑、重装系统</b></td><td>在旧电脑上导出一个文件，新电脑装好后导入。文件里没有密码和密钥，GitHub 和 AI 工具要重新登录。任务和代码都在 GitHub 上，不用搬。</td></tr>
+        <tr><td><b>不想再接某个项目</b></td><td>项目卡片上点“设置”，再点“移除”。GitHub 上的东西不会动，以后随时能加回来。</td></tr>
+        <tr><td><b>豆包提示正在使用中</b></td><td>豆包一次只能开一个，等它做完手上的任务就好。</td></tr>
+      </tbody></table></div>
+    </section>
+
+    <section class="guide-card" id="sec-cli">
+      <h2>命令（会用终端的人看）</h2>
+      <p class="guide-sub">平时用网页就够了。完整列表运行 <code>soloyard help</code>；架构和测试说明在仓库的 <code>docs</code> 文件夹。</p>
+      <div class="grid-2" id="cliBlocks"></div>
+    </section>
+  </main>
+</div>
+
+<script src="/i18n-en.js"></script>
+<script src="/i18n-en-text.js"></script>
+<script src="/i18n.js"></script>
+<script src="/quota-view.js"></script>
+<script src="/feedback.js"></script>
+<script src="/plugins-view.js"></script>
+<script src="/team-view.js"></script>
+<script src="/guide.js"></script>
+</body>
+</html>

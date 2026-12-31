@@ -1,0 +1,44 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "codebuddy",
+  "label": "WorkBuddy 官方版",
+  "about": "腾讯官方的命令行（CodeBuddy Code），要付费",
+  "untested": true,
+  "install": {
+    "npm": "@tencent-ai/codebuddy-code",
+    "bin": [
+      "codebuddy"
+    ],
+    "sizeMb": 304,
+    "by": "腾讯官方 npm 包",
+    "warn": "WorkBuddy 免费的体验版不能用它，标准版起才行，积分和 WorkBuddy 共用"
+  },
+  "tools": {
+    "codebuddy": {
+      "displayName": "WorkBuddy 官方版（CodeBuddy）",
+      "binaries": [
+        "codebuddy",
+        "cbc"
+      ],
+      "args": [
+        "-y",
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "{model}",
+        "{prompt}"
+      ],
+      "login": {
+        "args": [
+          "login"
+        ],
+        "command": "codebuddy login",
+        "env": [
+          "CODEBUDDY_API_KEY"
+        ],
+        "mode": "url"
+      }
+    }
+  }
+}

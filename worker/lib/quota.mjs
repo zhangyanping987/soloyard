@@ -1,0 +1,156 @@
+// Remaining quota per AI tool, in the unit the platform itself uses (percent or credits).
+// Only asks the tools' own usage queries; never sends a prompt, so reading costs nothing.
+import { sanitizeEnv, spawnProcess, wrapSandbox } from './platform.mjs';
+import { readCodexLimitsWithIdentity } from './codex-probe.mjs';
+import { toolOf } from './plugins.mjs';
+
+const PROBE_TIMEOUT_MS = 25_000;
+const clampPct = n => Math.max(0, Math.min(100, Math.round(n * 10) / 10));
+const toIso = v => {
+  const d = typeof v === 'number' ? new Date(v * 1000) : new Date(String(v ?? ''));
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+};
+const spanLabel = mins => {
+  if (!(mins > 0)) return '';
+  if (mins % 1440 === 0) return mins === 10_080 ? '每周' : mins >= 40_320 && mins <= 44_640 ? '每月' : `每 ${mins / 1440} 天`;
+  return `每 ${Math.round(mins / 6) / 10} 小时`;
+};
+
+export function parseCodexLimits(result) {
+  const r = result?.rateLimits ?? {};
+  const windows = [r.primary, r.secondary].filter(w => Number.isFinite(w?.usedPercent)).map(w => ({
+    label: spanLabel(w.windowDurationMins),
+    remainingPct: clampPct(100 - w.usedPercent),
+    resetAt: w.resetsAt ? toIso(w.resetsAt) : undefined,
+  }));
+  const balance = Number(r.credits?.balance);
+  if (r.credits?.hasCredits && Number.isFinite(balance)) windows.push({ label: '另购', remaining: balance, unit: '积分' });
+  return windows.length ? { windows, ...(r.planType ? { plan: String(r.planType).slice(0, 24) } : {}) } : null;
+}
+
+export function parseCopilotUser(user) {
+  const q = user?.quota_snapshots?.premium_interactions;
+  if (!q) return null;
+  const plan = user.copilot_plan ? { plan: String(user.copilot_plan).slice(0, 24) } : {};
+  if (q.unlimited) return { windows: [{ label: '每月', unlimited: true }], ...plan };
+  const remaining = Number(q.quota_remaining ?? q.remaining);
+  const limit = Number(q.entitlement);
+  if (!Number.isFinite(remaining) || !(limit > 0)) return null;
+  return {
+    windows: [{
+      label: '每月',
+      remaining,
+      limit,
+      unit: q.token_based_billing ? '积分' : '次',
+      remainingPct: clampPct((remaining / limit) * 100),
+      resetAt: user.quota_reset_date ? toIso(user.quota_reset_date) : undefined,
+    }],
+    ...plan,
+  };
+}
+
+export function parseAgyUsage(out) {
+  const windows = [];
+  for (const g of out?.command?.data?.groups ?? []) {
+    for (const b of g.buckets ?? []) {
+      if (b.disabled || typeof b.remaining_fraction !== 'number') continue;
+      windows.push({
+        group: String(g.name ?? '').replace(/ models?$/i, '').replace(/ and /i, '、').slice(0, 40),
+        label: b.window === 'weekly' ? '每周' : b.window === '5h' ? '每 5 小时' : String(b.name ?? '').slice(0, 24),
+        remainingPct: clampPct(b.remaining_fraction * 100),
+        resetAt: b.reset_time ? toIso(b.reset_time) : undefined,
+      });
+    }
+  }
+  return windows.length ? { windows } : null;
+}
+
+// A plugin says where in the answer the numbers are, like `data.groups.total`; a list on the way is added up.
+function pick(obj, where) {
+  let vals = [obj];
+  for (const key of where.split('.')) vals = vals.flat().map(v => v?.[key]).filter(v => v !== undefined && v !== null);
+  vals = vals.flat();
+  return vals.length > 1 ? vals.reduce((n, v) => n + (Number(v) || 0), 0) : vals[0];
+}
+
+export function parsePluginQuota(spec, out) {
+  if (!out || (spec.ok && !pick(out, spec.ok))) return null;
+  const remaining = Number(pick(out, spec.remaining) ?? NaN);
+  if (!Number.isFinite(remaining)) return null;
+  const limit = spec.limit.map(w => Number(pick(out, w))).find(n => n > 0) ?? 0;
+  const plan = spec.plan && pick(out, spec.plan);
+  return {
+    windows: [{ label: '', remaining: Math.round(remaining * 100) / 100, unit: spec.unit, ...(limit > 0 ? { limit, remainingPct: clampPct((remaining / limit) * 100) } : {}) }],
+    ...(plan ? { plan: String(plan).slice(0, 24) } : {}),
+  };
+}
+
+const parseJson = text => { try { return JSON.parse(text); } catch { return null; } };
+
+const PROBES = {
+  codex: async ({ bin, env, cwd, sandboxOpts }) => {
+    const probed = await readCodexLimitsWithIdentity({ bin, env, cwd, sandboxOpts });
+    if (!probed?.result) return null;
+    const parsed = parseCodexLimits(probed.result);
+    if (!parsed) return null;
+    return { ...parsed, accountFingerprint: probed.accountFingerprint ?? null };
+  },
+  agy: async ({ bin, env, cwd, sandboxOpts, spawnFn }) => {
+    const wrapped = wrapSandbox(bin, ['usage', '--json'], sandboxOpts ? { ...sandboxOpts, workdir: cwd } : { workdir: cwd });
+    return parseAgyUsage(parseJson((await spawnFn(wrapped.cmd, wrapped.args, { cwd, env, timeoutMs: PROBE_TIMEOUT_MS })).stdout));
+  },
+  // Copilot's allowance belongs to the GitHub login, so the `gh` command answers for it.
+  copilot: async ({ env, cwd, sandboxOpts, spawnFn }) => {
+    const wrapped = wrapSandbox('gh', ['api', '/copilot_internal/user'], sandboxOpts ? { ...sandboxOpts, workdir: cwd } : { workdir: cwd });
+    return parseCopilotUser(parseJson((await spawnFn(wrapped.cmd, wrapped.args, { cwd, env, timeoutMs: PROBE_TIMEOUT_MS })).stdout));
+  },
+};
+
+export const canProbeQuota = (cli, accountId = 'default') => Boolean(toolOf(cli)?.quota || PROBES[cli]) && (cli !== 'copilot' || accountId === 'default');
+
+export async function probeQuota(cli, { bin, env = process.env, cwd = process.cwd(), sandboxOpts = null, spawnFn = spawnProcess, envSanitized = false } = {}) {
+  const spec = toolOf(cli)?.quota;
+  if (!bin || !(spec || PROBES[cli])) return null;
+  const safeEnv = envSanitized ? env : sanitizeEnv(env ?? process.env);
+  try {
+    if (!spec) return await PROBES[cli]({ bin, env: safeEnv, cwd, sandboxOpts, spawnFn });
+    const wrapped = wrapSandbox(bin, spec.args, sandboxOpts ? { ...sandboxOpts, workdir: cwd } : { workdir: cwd });
+    return parsePluginQuota(spec, parseJson((await spawnFn(wrapped.cmd, wrapped.args, { cwd, env: safeEnv, timeoutMs: PROBE_TIMEOUT_MS })).stdout));
+  } catch { return null; }
+}
+
+// What a person reads off the platform's own page: `66%`, `1886.72`, or `1886/5000`.
+export function parseManualQuota(text) {
+  const raw = String(text ?? '').trim().replace(/[,，\s]/g, '').replace(/^剩余?|积分$/g, '');
+  const pct = /^(\d+(?:\.\d+)?)[%％]$/.exec(raw);
+  if (pct && Number(pct[1]) <= 100) return { windows: [{ label: '', remainingPct: clampPct(Number(pct[1])) }] };
+  const num = /^(\d+(?:\.\d+)?)(?:\/(\d+(?:\.\d+)?))?$/.exec(raw);
+  if (!num) throw new Error('只能填百分比或数字，例如 66%、1886.72 或 1886/5000');
+  const remaining = Number(num[1]);
+  const limit = Number(num[2] ?? 0);
+  return { windows: [{ label: '', remaining, unit: '积分', ...(limit > 0 ? { limit, remainingPct: clampPct((remaining / limit) * 100) } : {}) }] };
+}
+
+// One shape for the console, whatever the numbers came from.
+export function quotaWindows({ quota = null, credits = null } = {}) {
+  if (Array.isArray(quota?.windows)) return quota.windows;
+  const remaining = quota?.remaining == null ? NaN : Number(quota.remaining);
+  const limit = Number(quota?.limit);
+  const total = credits == null || credits === '' ? NaN : Number(credits);
+  const unit = quota?.unit || '积分';
+  const out = [];
+  if (Number.isFinite(remaining) && limit > 0) out.push({ label: '', remaining, limit, unit, remainingPct: clampPct((remaining / limit) * 100) });
+  if (Number.isFinite(total) && total !== remaining) out.push({ label: out.length ? '合计' : '', remaining: total, unit });
+  return out;
+}
+
+// A tool with several groups of models still works while one of them has quota left.
+export function isQuotaLow(windows, { belowPct = 5, now = Date.now() } = {}) {
+  const groups = new Map();
+  for (const w of windows ?? []) {
+    if (w.unlimited || !Number.isFinite(w.remainingPct)) continue;
+    const pct = w.resetAt && Date.parse(w.resetAt) <= now ? 100 : w.remainingPct;
+    groups.set(w.group ?? '', Math.min(groups.get(w.group ?? '') ?? 100, pct));
+  }
+  return groups.size > 0 && Math.max(...groups.values()) < belowPct;
+}

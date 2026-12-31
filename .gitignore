@@ -1,0 +1,15 @@
+node_modules/
+.agent-fleet-data/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+my-adapters/
+my-plugins/
+worker.json
+relay.env
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "targetBranch": "dev",
+  "requireActiveClaim": true,
+  "verifyMode": "ci_full",
+  "requireTests": false,
+  "testCommand": [],
+  "protectedPaths": [
+    ".github/**",
+    ".agent-fleet/**",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "docs/lead.md",
+    "docs/tasks/**",
+    "plan.md"
+  ],
+  "forbidTestDeletion": true,
+  "testPathPatterns": ["tests/**", "test/**", "**/*.test.*", "**/*.spec.*"],
+  "maxFilesChanged": 60,
+  "maxDiffBytes": 524288,
+  "lfs": {
+    "skipSmudge": true
+  },
+  "roles": {
+    "art": {
+      "allowedPaths": ["art/samples/**"],
+      "addOnly": true,
+      "allowedExtensions": [".png", ".mp4"],
+      "allowedExactNames": ["说明.md", "README.md"],
+      "forbiddenExtensions": [".safetensors", ".ckpt", ".pt", ".pth", ".webp", ".bin"]
+    },
+    "research": {
+      "allowedPaths": ["results/**", "docs/**"]
+    },
+    "writer": {
+      "allowedPaths": ["content/**", "docs/**"]
+    },
+    "qa": {
+      "allowedPaths": ["tests/**", "test/**", "docs/**"]
+    },
+    "lead": {
+      "allowedPaths": ["docs/**"]
+    }
+  }
+}

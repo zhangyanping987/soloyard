@@ -1,0 +1,58 @@
+{
+  "name": "soloyard",
+  "version": "0.3.0-beta.1",
+  "description": "Zero-trust, zero-dependency, cross-platform multi-CLI autonomous agent orchestrator with bilingual Control UI, sandboxing, and serial merge gates.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhangyanping987/soloyard.git"
+  },
+  "homepage": "https://github.com/zhangyanping987/soloyard#readme",
+  "bugs": {
+    "url": "https://github.com/zhangyanping987/soloyard/issues"
+  },
+  "keywords": [
+    "ai-agent",
+    "orchestrator",
+    "mcp",
+    "multi-agent",
+    "cli",
+    "sandbox",
+    "zero-dependency",
+    "automation"
+  ],
+  "bin": {
+    "soloyard": "./bin/agent-fleet.mjs"
+  },
+  "files": [
+    "bin/",
+    "worker/",
+    "relay/",
+    "plugins/",
+    "schemas/",
+    "skills/",
+    "templates/",
+    "scripts/",
+    "docs/",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE",
+    "SECURITY.md",
+    "CHANGELOG.md",
+    "CODE_OF_CONDUCT.md",
+    "AGENTS.md",
+    "llms.txt"
+  ],
+  "engines": {
+    "node": ">=18.15.0"
+  },
+  "scripts": {
+    "start": "node ./bin/agent-fleet.mjs up",
+    "doctor": "node ./bin/agent-fleet.mjs doctor",
+    "relay": "node ./relay/bell-relay.mjs",
+    "gc": "node ./bin/agent-fleet.mjs gc",
+    "check": "node ./scripts/check.mjs",
+    "test": "node --require ./tests/setup.cjs --test tests/*.mjs"
+  }
+}

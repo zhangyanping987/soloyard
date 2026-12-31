@@ -1,0 +1,265 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://example.invalid/agent-fleet/schemas/worker.schema.json",
+  "title": "Soloyard Worker Configuration",
+  "type": "object",
+  "required": ["schemaVersion", "pc", "projects"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "pc": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,30}$" },
+    "nodeRole": { "type": "string", "enum": ["auto", "standalone", "hub", "worker"], "default": "auto" },
+    "disabledClis": { "type": "array", "items": { "type": "string" } },
+    "optionalModules": {
+      "type": "object",
+      "properties": { "signin": { "type": "boolean", "default": false } }
+    },
+    "modelProfiles": {
+      "type": "object",
+      "description": "Model IDs available per adapter. Configured fallbacks may also be tried once after a qualifying failure with a verified clean workspace.",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "models": { "type": "array", "maxItems": 256, "items": { "type": "string", "maxLength": 160 } },
+          "defaultModel": { "type": "string", "maxLength": 160 },
+          "effort": { "type": "string", "enum": ["", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"], "description": "How hard the model should think" },
+          "fallbackModels": { "type": "array", "maxItems": 256, "items": { "type": "string", "maxLength": 160 } }
+        }
+      }
+    },
+    "quotaPolicy": {
+      "type": "object",
+      "properties": {
+        "preferExpiring": { "type": "boolean", "default": false },
+        "resumeCodex": { "type": "boolean", "default": false },
+        "reservedClis": { "type": "array", "items": { "type": "string" } },
+        "expiresAt": { "type": "object", "additionalProperties": { "type": "string", "format": "date-time" } }
+      }
+    },
+    "autoRouting": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "minJudged": { "type": "integer", "minimum": 1, "maximum": 50, "default": 3 }
+      }
+    },
+    "reviewPolicy": {
+      "type": "object",
+      "properties": {
+        "defaultMode": { "type": "string", "enum": ["auto", "auto+batch", "manager", "manual", "step", "concentrated"], "default": "auto" },
+        "reviewer": { "type": "string", "enum": ["lead", "gm", "user", "custom"], "default": "lead" },
+        "reviewerCli": { "type": "string" },
+        "reviewerModel": { "type": "string", "maxLength": 160 },
+        "reviewerEffort": { "type": "string", "enum": ["", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"], "description": "How hard the model should think" },
+        "timing": { "type": "string", "enum": ["immediate", "batch_end", "manual"], "default": "immediate" },
+        "autoRework": { "type": "boolean", "default": true },
+        "maxRework": { "type": "integer", "minimum": 0, "maximum": 10, "default": 2 },
+        "secondaryReview": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean", "default": false },
+            "reviewer": { "type": "string", "enum": ["gm", "user", "lead"], "default": "gm" }
+          }
+        },
+        "onFailure": { "type": "string", "enum": ["retry", "fallback_ai", "manual"], "default": "retry" }
+      }
+    },
+    "schedulePolicy": {
+      "type": "object",
+      "properties": {
+        "mode": { "type": "string", "enum": ["auto_parallel", "sequential"], "default": "auto_parallel" }
+      }
+    },
+    "reportPolicy": {
+      "type": "object",
+      "properties": {
+        "autoBatchReport": { "type": "boolean", "default": true },
+        "alertOnlyActionable": { "type": "boolean", "default": true }
+      }
+    },
+    "permissionModes": {
+      "type": "object",
+      "description": "Optional per-CLI permission mode, e.g. {\"doubao\": \"always_allow\"}. Doubao defaults to ask_risky.",
+      "additionalProperties": { "type": "string" }
+    },
+    "dataDir": { "type": "string" },
+    "trigger": {
+      "type": "object",
+      "properties": {
+        "mode": { "type": "string", "enum": ["direct", "bell-sse", "poll-etag"] },
+        "url": { "type": "string" },
+        "ackUrl": { "type": "string" },
+        "tokenEnv": { "type": "string" },
+        "token": { "type": "string" },
+        "debounceMs": { "type": "integer", "minimum": 0 },
+        "pollIntervalMs": { "type": "integer", "minimum": 5000 },
+        "degradeAfterMs": { "type": "integer", "minimum": 30000 },
+        "safetySyncMs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ui": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "host": { "type": "string" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "locale": { "type": "string", "enum": ["zh-CN", "en-US"], "description": "Language of the console, the command line and what the AIs write for people. Missing means zh-CN." },
+        "mode": { "type": "string", "enum": ["simple", "pro"] },
+        "accessToken": { "type": "string" },
+        "peers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "url"],
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "url": { "type": "string" },
+              "token": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "slots": {
+      "type": "object",
+      "properties": {
+        "total": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    },
+    "exclusiveResources": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "minFreeDiskGb": { "type": "number", "minimum": 0, "description": "Below this much free space no new task starts. 5 when left out." },
+    "leaseMinutes": { "type": "integer", "minimum": 5, "maximum": 120 },
+    "renewIntervalMinutes": { "type": "integer", "minimum": 1, "maximum": 30 },
+    "maxRunMinutes": { "type": "integer", "minimum": 5, "maximum": 480 },
+    "localTools": {
+      "type": "object",
+      "properties": {
+        "comfyui": {
+          "type": "object",
+          "properties": {
+            "endpoint": { "type": "string" },
+            "allowedOutputDir": { "type": "string" }
+          }
+        },
+        "unity": {
+          "type": "object",
+          "properties": {
+            "binary": { "type": "string" }
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "customAdaptersDir": { "type": "string" },
+    "pluginsDir": { "type": "string" },
+    "autoSelfCheck": { "type": "boolean" },
+    "plugins": { "type": "object", "additionalProperties": { "type": "object", "properties": { "off": { "type": "boolean" }, "quota": { "type": "boolean" }, "agreed": { "type": "string" } } } },
+    "useBwrap": { "type": "boolean" },
+    "sandboxExtraConfigDirs": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "sandboxExtraShareDirs": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "sandboxHideDirs": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "envelopeHmacSecret": { "type": "string" },
+    "teamTemplates": {
+      "type": "array",
+      "description": "Role line-ups of your own, offered when a project is added.",
+      "items": { "type": "object", "required": ["key", "label", "roles"], "properties": { "key": { "type": "string" }, "label": { "type": "string" }, "about": { "type": "string" }, "reviewMode": { "type": "string" }, "roles": { "type": "array", "items": { "type": "object" } } } }
+    },
+    "rolePresets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["key", "label", "id"],
+        "properties": {
+          "key": { "type": "string" },
+          "label": { "type": "string" },
+          "id": { "type": "string" },
+          "aliases": { "type": "array", "items": { "type": "string" } },
+          "needs": { "type": "array", "items": { "type": "string" } },
+          "does": { "type": "string" },
+          "doesNot": { "type": "string" },
+          "allowedScope": { "type": "string" },
+          "heavy": { "type": "boolean" },
+          "slots": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+          "promptExtra": { "type": "string" }
+        }
+      }
+    },
+    "disabledClis": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "hooks": {
+      "type": "object",
+      "properties": {
+        "beforeClaim": { "type": "array", "items": { "type": "string" } },
+        "beforeRun": { "type": "array", "items": { "type": "string" } },
+        "afterRun": { "type": "array", "items": { "type": "string" } },
+        "onConflict": { "type": "array", "items": { "type": "string" } },
+        "onAlert": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "projects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["repo", "roles"],
+        "properties": {
+          "repo": { "type": "string" },
+          "url": { "type": "string" },
+          "branch": { "type": "string", "default": "dev" },
+          "sshKeyPath": { "type": "string" },
+          "taskSource": { "type": "string", "enum": ["markdown-plan", "github-issues"] },
+          "issueLabel": { "type": "string" },
+          "lfsSkipSmudge": { "type": "boolean" },
+          "setupCommand": { "type": "array", "items": { "type": "string" }, "description": "Run in the work folder before an AI starts, such as [\"npm\", \"ci\"]; again only when dependencies change." },
+          "ownMerging": { "type": "boolean", "description": "This project merges task/* branches in its own way, outside .github/workflows, so tasks start without a merge workflow." },
+          "modelDefaults": { "type": "object", "additionalProperties": { "type": "string", "maxLength": 160 } },
+          "reviewPolicy": { "$ref": "#/properties/reviewPolicy" },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "cli"],
+              "properties": {
+                "id": { "type": "string" },
+                "aliases": { "type": "array", "items": { "type": "string" } },
+                "cli": { "type": "string" },
+                "model": { "type": "string" },
+                "effort": { "type": "string", "enum": ["", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"], "description": "How hard the model should think" },
+                "fallbackClis": { "type": "array", "items": { "type": "string" } },
+                "cliHome": { "type": "string" },
+                "needs": { "type": "array", "items": { "type": "string" } },
+                "slots": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+                "onlyNamed": { "type": "boolean" },
+                "testCommand": { "type": "array", "items": { "type": "string" } },
+                "workspaceDir": { "type": "string" },
+                "does": { "type": "string" },
+                "doesNot": { "type": "string" },
+                "allowedScope": { "type": "string" },
+                "heavy": { "type": "boolean" },
+                "promptExtra": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,28 @@
+# Soloyard
+
+> Zero-dependency, zero-trust cross-platform multi-CLI autonomous agent orchestrator with Web Control UI, generic ACP protocol support, bwrap sandboxing, and Git-based distributed leases.
+
+## Documentation & Agent Integration
+- [README.md](README.md): Overview, one-line installers (auto Node/Git setup), Web Control UI, multi-node hub, and CLI reference.
+- [docs/DESIGN.md](docs/DESIGN.md): Requirements background, 4-tier collaboration model, generic resource scheduler rationale, and architecture trade-offs.
+- [docs/MULTI_NODE_GUIDE.md](docs/MULTI_NODE_GUIDE.md): Step-by-step Hub (GM/Leads) + multiple Workers deployment, pairing, and project-sync tutorial.
+- [AGENTS.md](AGENTS.md): Architecture invariants, repository map, HTTP REST API contract, verification commands, and pitfalls.
+- [CONTRIBUTING.md](CONTRIBUTING.md): Contribution guidelines, module layout, and verification workflow.
+- [docs/USER_AND_TEST_MANUAL.md](docs/USER_AND_TEST_MANUAL.md): Complete operational guide, interactive `/guide` setup wizard usage, CLI quota and sign-in state, and L0–L5 testing checklist.
+- [skills/agent-fleet/SKILL.md](skills/agent-fleet/SKILL.md): Portable Agent Skill for operating, diagnosing, and dispatching tasks with Soloyard.
+
+## Schemas & Entrypoints
+- [schemas/worker.schema.json](schemas/worker.schema.json): JSON Schema for `worker.json` (incl. `rolePresets`, `exclusiveResources`).
+- [schemas/policy.schema.json](schemas/policy.schema.json): JSON Schema for `.agent-fleet/policy.json`.
+- [bin/agent-fleet.mjs](bin/agent-fleet.mjs): Unified CLI (`up`, `doctor --json`, `tasks`, `gc`, `mcp`, `setup-agent`, `setup-relay`, `setup-repo`, `upgrade`).
+- [worker/mcp-server.mjs](worker/mcp-server.mjs): Zero-dependency stdio MCP server exposing the `fleet_*` orchestration, identity/role (`fleet_roles`), and ops (`fleet_ops`) tools for any external MCP client.
+- [worker/lib/scheduler.mjs](worker/lib/scheduler.mjs): Generic declarative resource & task scheduler (capabilities, mutex slots, CLI `maxConcurrent`, cross-node ranking).
+- [worker/lib/auto-router.mjs](worker/lib/auto-router.mjs): Pure, zero-I/O explainable Auto smart router (opt-in, verified cross-machine account deduplication, never overrides explicit/resume locks).
+- [worker/lib/quota-dispatch.mjs](worker/lib/quota-dispatch.mjs): Opt-in Codex quota-wait orchestration, lossless workspace checks, remote `quota_wait` reconciliation, and sanitized UI projection.
+- [worker/lib/codex-probe.mjs](worker/lib/codex-probe.mjs): Sandboxed, read-only Codex `app-server` identity and rate-limits probe.
+- [worker/lib/roles.mjs](worker/lib/roles.mjs): Role presets, red lines, GM/Lead charters, and prompt builder.
+- [worker/lib/acp-client.mjs](worker/lib/acp-client.mjs): Generic ACP JSON-RPC 2.0 stdio client for sandboxed agent CLIs.
+- [relay/bell-relay.mjs](relay/bell-relay.mjs): Zero-trust webhook-to-SSE bell relay (SQLite WAL + JSON-WAL fallback) and blind E2E-encrypted `/rpc` ↔ `/rpc-reply` control tunnel.
+- [worker/lib/tunnel-crypto.mjs](worker/lib/tunnel-crypto.mjs): Zero-dependency AES-256-GCM encryption for `relay://` Hub-to-Worker tunnels.
+- [templates/merge-task.yml](templates/merge-task.yml): Serial GitHub Actions merge gate workflow.
+- [templates/policy.strict.json](templates/policy.strict.json): Strict opt-in policy template (HMAC envelope verification, `ci_full`, `allowedRoles`, and example role paths).

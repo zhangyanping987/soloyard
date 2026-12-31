@@ -1,0 +1,44 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "droid",
+  "label": "Droid",
+  "about": "Factory 的写代码 AI",
+  "untested": true,
+  "install": {
+    "npm": "droid",
+    "bin": [
+      "droid"
+    ],
+    "by": "Factory 官方 npm 包"
+  },
+  "tools": {
+    "droid": {
+      "displayName": "Droid",
+      "binaries": [
+        "droid"
+      ],
+      "args": [
+        "exec",
+        "--auto",
+        "medium",
+        "--output-format",
+        "json",
+        "--cwd",
+        "{workdir}",
+        "--model",
+        "{model}",
+        "--reasoning-effort",
+        "{effort}",
+        "{prompt}"
+      ],
+      "login": {
+        "args": [],
+        "command": "droid",
+        "env": [
+          "FACTORY_API_KEY"
+        ],
+        "mode": "url"
+      }
+    }
+  }
+}

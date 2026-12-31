@@ -1,0 +1,18 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "gemini",
+  "label": "Gemini CLI",
+  "about": "Google 的命令行 AI",
+  "tools": {
+    "gemini": {
+      "login": {
+        "args": [],
+        "command": "gemini",
+        "env": [
+          "GEMINI_API_KEY"
+        ],
+        "mode": "url"
+      }
+    }
+  }
+}

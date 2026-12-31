@@ -1,0 +1,39 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "crush",
+  "label": "Crush",
+  "about": "开源的写代码 AI，用自己的密钥",
+  "untested": true,
+  "install": {
+    "npm": "@charmland/crush",
+    "bin": [
+      "crush"
+    ],
+    "by": "Charm 官方 npm 包"
+  },
+  "tools": {
+    "crush": {
+      "displayName": "Crush",
+      "binaries": [
+        "crush"
+      ],
+      "args": [
+        "run",
+        "--quiet",
+        "--model",
+        "{model}",
+        "--reasoning-effort",
+        "{effort}",
+        "{prompt}"
+      ],
+      "login": {
+        "args": [
+          "login"
+        ],
+        "command": "crush login",
+        "env": [],
+        "mode": "url"
+      }
+    }
+  }
+}

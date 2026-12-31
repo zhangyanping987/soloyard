@@ -1,0 +1,40 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "cline",
+  "label": "Cline",
+  "about": "开源的写代码 AI",
+  "untested": true,
+  "install": {
+    "npm": "cline",
+    "bin": [
+      "cline"
+    ],
+    "by": "Cline 官方 npm 包"
+  },
+  "tools": {
+    "cline": {
+      "displayName": "Cline",
+      "binaries": [
+        "cline"
+      ],
+      "args": [
+        "--json",
+        "--cwd",
+        "{workdir}",
+        "--model",
+        "{model}",
+        "--thinking",
+        "{effort}",
+        "{prompt}"
+      ],
+      "login": {
+        "args": [
+          "auth"
+        ],
+        "command": "cline auth",
+        "env": [],
+        "mode": "url"
+      }
+    }
+  }
+}

@@ -1,0 +1,111 @@
+// What a project has settled on, kept in the project's own repository so that every computer and every AI reads
+// the same thing. An AI may propose a line; only a person or the lead makes it count. Workers cannot change the
+// file: the merge gate protects .agent-fleet/.
+import crypto from 'node:crypto';
+import { scrub } from './feedback.mjs';
+import { editRepoFile, readRepoFile } from './tasks-cli.mjs';
+
+export const MEMORY_FILE = '.agent-fleet/memory.json';
+const MAX_TEXT = 200;
+const MAX_SCOPE = 60;
+const MAX_SOURCE = 120;
+const MAX_WAITING = 10;
+const MAX_ACTIVE = 60;
+const MAX_HISTORY = 20;
+const PROMPT_CHARS = 1500;
+
+const clean = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+const same = (a, b) => a.replace(/[\s，。、；：,.;:]/g, '').toLowerCase() === b.replace(/[\s，。、；：,.;:]/g, '').toLowerCase();
+
+export function parseMemory(text) {
+  let raw = null;
+  if (String(text ?? '').trim()) {
+    try { raw = JSON.parse(text); } catch { throw new Error('项目记忆文件坏了，到 GitHub 上看看 .agent-fleet/memory.json'); }
+  }
+  const records = (Array.isArray(raw?.records) ? raw.records : []).filter(r => r?.id && r.text && ['candidate', 'active', 'archived'].includes(r.status));
+  return { enabled: raw?.enabled !== false, records };
+}
+
+export const formatMemory = mem => `${JSON.stringify({ version: 1, enabled: mem.enabled, records: mem.records }, null, 2)}\n`;
+
+function wording(change, old = {}) {
+  const text = clean(change.text ?? old.text, MAX_TEXT + 1);
+  if (!text) throw new Error('要写清楚记住什么');
+  if (text.length > MAX_TEXT) throw new Error(`一条最多 ${MAX_TEXT} 个字，只写结论`);
+  const scope = clean(change.scope ?? old.scope, MAX_SCOPE);
+  if (scrub(`${text} ${scope}`) !== `${text} ${scope}`) throw new Error('里面像是有密钥、邮箱或地址，这些不能记');
+  return { text, scope };
+}
+
+// Every change keeps who made it, when, and what the line said before.
+export function changeMemory(mem, change, { by = '用户', now = new Date().toISOString() } = {}) {
+  const who = clean(by, 60);
+  if (change.action === 'enable' || change.action === 'disable') return { ...mem, enabled: change.action === 'enable' };
+  const records = mem.records.map(r => ({ ...r }));
+  if (change.action === 'add' || change.action === 'propose') {
+    const { text, scope } = wording(change);
+    const twin = records.find(r => same(r.text, text));
+    if (twin) throw new Error(twin.status === 'archived' ? '这条以前记过，已经不用了' : '已经记过这条了');
+    const waiting = change.action === 'propose';
+    if (waiting && records.filter(r => r.status === 'candidate').length >= MAX_WAITING) throw new Error(`已经有 ${MAX_WAITING} 条等着确认`);
+    if (!waiting && records.filter(r => r.status === 'active').length >= MAX_ACTIVE) throw new Error(`最多记 ${MAX_ACTIVE} 条，先把不用的停掉`);
+    records.push({
+      id: crypto.randomBytes(4).toString('hex'), status: waiting ? 'candidate' : 'active', text, scope, source: clean(change.source, MAX_SOURCE),
+      proposedBy: who, confirmedBy: waiting ? '' : who, createdAt: now, updatedAt: now, history: [],
+    });
+    return { ...mem, records };
+  }
+  const r = records.find(x => x.id === change.id);
+  if (!r) throw new Error('没有这条记录，刷新一下再看');
+  const log = { at: now, by: who, action: change.action, text: r.text, ...(r.scope ? { scope: r.scope } : {}) };
+  if (change.action === 'edit') Object.assign(r, wording(change, r), r.status === 'candidate' ? {} : { confirmedBy: who });
+  else if (change.action === 'confirm') {
+    if (r.status !== 'candidate') throw new Error('这条已经处理过了');
+    Object.assign(r, wording(change, r), { status: 'active', confirmedBy: who });
+  } else if (change.action === 'archive') r.status = 'archived';
+  else if (change.action === 'restore') Object.assign(r, { status: 'active', confirmedBy: who });
+  else throw new Error('不认识这个操作');
+  r.updatedAt = now;
+  r.history = [...(r.history ?? []), log].slice(-MAX_HISTORY);
+  return { ...mem, records };
+}
+
+// What a new task gets to read: confirmed lines only, newest first, cut to a fixed length.
+export function memoryPrompt(mem, { max = PROMPT_CHARS } = {}) {
+  if (!mem?.enabled) return '';
+  const active = mem.records.filter(r => r.status === 'active').sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  if (!active.length) return '';
+  const lines = [];
+  let used = 0;
+  for (const r of active) {
+    const line = `- ${r.text}${r.scope ? `（只管：${r.scope}）` : ''}〔来源：${r.source || r.confirmedBy || '用户'}〕`;
+    if (used + line.length > max) break;
+    lines.push(line);
+    used += line.length;
+  }
+  const left = active.length - lines.length;
+  return [
+    '## 这个项目已经定下的事',
+    '照着做。和这次任务的要求对不上时，以任务要求为准，并在最后的总结里写明是哪一条对不上。',
+    ...lines,
+    left ? `还有 ${left} 条较早的在 ${MEMORY_FILE}，只看 status 是 active 的。` : '',
+  ].filter(Boolean).join('\n');
+}
+
+export async function loadMemory({ repo, url = null, branch = 'dev', sshKeyPath = null }) {
+  return parseMemory(await readRepoFile({ repo, url, branch, sshKeyPath, file: MEMORY_FILE }));
+}
+
+const VERBS = { add: 'add', propose: 'propose', confirm: 'confirm', edit: 'edit', archive: 'archive', restore: 'restore', enable: 'switch on', disable: 'switch off' };
+
+export async function saveMemoryChange({ repo, url = null, branch = 'dev', sshKeyPath = null, by, change }) {
+  return await editRepoFile({
+    repo, url, branch, sshKeyPath, file: MEMORY_FILE,
+    edit: current => {
+      const mem = changeMemory(parseMemory(current), change, { by });
+      return { content: formatMemory(mem), message: `memory: ${VERBS[change.action]}`, result: mem };
+    },
+  });
+}
+
+export const memoryCounts = mem => ({ enabled: mem.enabled, active: mem.records.filter(r => r.status === 'active').length, waiting: mem.records.filter(r => r.status === 'candidate').length });

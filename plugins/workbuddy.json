@@ -1,0 +1,93 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "workbuddy",
+  "label": "WorkBuddy",
+  "about": "腾讯的 AI 办公助手，命令行能写代码、能查积分",
+  "apps": [
+    "WorkBuddy"
+  ],
+  "install": {
+    "npm": "workbuddy-cli@1.5.0",
+    "bin": [
+      "workbuddy"
+    ],
+    "sizeMb": 1,
+    "by": "第三方 npm 包",
+    "warn": "不是腾讯官方做的，账号有被限制的可能；想用官方的可以选“WorkBuddy 官方版”，要付费"
+  },
+  "tools": {
+    "workbuddy": {
+      "displayName": "WorkBuddy CLI",
+      "binaries": [
+        "workbuddy-cli",
+        "workbuddy"
+      ],
+      "protocol": "acp",
+      "args": [
+        "acp"
+      ],
+      "login": {
+        "args": [
+          "login",
+          "--no-browser"
+        ],
+        "command": "workbuddy login",
+        "env": [
+          "WORKBUDDY_API_KEY"
+        ],
+        "mode": "url"
+      },
+      "quota": {
+        "args": [
+          "usage",
+          "--json"
+        ],
+        "ok": "ok",
+        "remaining": "data.remaining",
+        "limit": [
+          "data.limit",
+          "data.groups.total"
+        ],
+        "plan": "data.plan",
+        "unit": "积分"
+      },
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "models": {
+        "args": [
+          "models",
+          "--json"
+        ],
+        "list": "models",
+        "id": "id",
+        "name": "name",
+        "isDefault": "isDefault",
+        "effort": "reasoning.effort",
+        "rate": "credits",
+        "context": "maxInputTokens",
+        "images": "supportsImages"
+      },
+      "facts": [
+        {
+          "args": [
+            "status",
+            "--json"
+          ],
+          "expiresAt": "data.expiresAt"
+        },
+        {
+          "args": [
+            "usage",
+            "--json"
+          ],
+          "streakDays": "data.checkin.streakDays"
+        }
+      ]
+    }
+  }
+}

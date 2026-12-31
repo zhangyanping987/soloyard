@@ -1,0 +1,29 @@
+name: Feature request
+description: Propose an improvement, adapter, or workflow enhancement.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What problem or workflow friction are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the ideal behavior, keeping zero external npm dependencies in mind where possible.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Control UI / i18n
+        - Worker / Scheduler / Sandbox
+        - Relay / Multi-node pairing
+        - MCP / CLI / Plugins
+        - Docs / Onboarding
+        - Other

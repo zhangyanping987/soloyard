@@ -1,0 +1,35 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "kiro",
+  "label": "Kiro",
+  "about": "亚马逊的写代码 AI",
+  "untested": true,
+  "tools": {
+    "kiro": {
+      "displayName": "Kiro",
+      "binaries": [
+        "kiro-cli"
+      ],
+      "args": [
+        "chat",
+        "--no-interactive",
+        "--trust-all-tools",
+        "--model",
+        "{model}",
+        "--effort",
+        "{effort}",
+        "{prompt}"
+      ],
+      "login": {
+        "args": [
+          "login"
+        ],
+        "command": "kiro-cli login",
+        "env": [
+          "KIRO_API_KEY"
+        ],
+        "mode": "url"
+      }
+    }
+  }
+}

@@ -1,0 +1,69 @@
+# Nginx reverse proxy template for soloyard bell-relay.
+# Add inside your existing `server { listen 443 ssl; ... }` block.
+# Rate limit zones go in the `http { ... }` block:
+#   limit_req_zone $binary_remote_addr zone=bell_hook:10m rate=10r/s;
+#   limit_req_zone $binary_remote_addr zone=bell_sse:10m  rate=5r/m;
+
+location /bell/gh-hook {
+    proxy_pass http://127.0.0.1:8787/gh-hook;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    client_max_body_size 2m;
+    limit_req zone=bell_hook burst=20 nodelay;
+}
+
+location /bell/events {
+    proxy_pass http://127.0.0.1:8787/events;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_buffering off;
+    proxy_cache off;
+    chunked_transfer_encoding off;
+    add_header X-Accel-Buffering no;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    limit_req zone=bell_sse burst=10 nodelay;
+}
+
+location /bell/ack {
+    proxy_pass http://127.0.0.1:8787/ack;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    client_max_body_size 64k;
+    limit_req zone=bell_hook burst=30 nodelay;
+}
+
+# Zero-trust E2E-encrypted control tunnel (ciphertext only, authenticated by NODE_TOKENS)
+location /bell/rpc {
+    proxy_pass http://127.0.0.1:8787/rpc;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    client_max_body_size 3m;
+    proxy_read_timeout 125s;
+    proxy_send_timeout 125s;
+}
+
+location /bell/rpc-reply {
+    proxy_pass http://127.0.0.1:8787/rpc-reply;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    client_max_body_size 3m;
+}
+
+location /bell/healthz {
+    proxy_pass http://127.0.0.1:8787/healthz;
+    proxy_http_version 1.1;
+}
+
+# If your server uses GeoIP blocking, exempt ONLY these authenticated relay paths:
+# if ($uri ~ ^/bell/(gh-hook|events|ack|rpc|rpc-reply)$) {
+#     set $af_block 0;
+# }
+
+# Optional: restrict /bell/status and /bell/metrics to internal/monitoring IPs
+# location /bell/status {
+#     allow 127.0.0.1;
+#     deny all;
+#     proxy_pass http://127.0.0.1:8787/status;
+# }

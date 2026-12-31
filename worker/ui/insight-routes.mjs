@@ -1,0 +1,155 @@
+// How each AI does across all computers, and what each project has settled on.
+import path from 'node:path';
+import fs from 'node:fs';
+import { buildBatchReport, listBatchReports, saveBatchReport } from '../lib/batch-report.mjs';
+import { sanitizeAutoDecision } from '../lib/auto-router.mjs';
+import { resolveEffectiveNodeRole } from '../lib/config-store.mjs';
+import { loadMemory, memoryCounts, saveMemoryChange } from '../lib/memory.mjs';
+import { buildRecords, filterRecords, readArchive, readRuns, summarize } from '../lib/stats.mjs';
+import { annotateTimings, deviceUsage } from '../lib/stats-timing.mjs';
+import { ask, nodeClient } from './projects-routes.mjs';
+
+const KEEP_MS = 60_000;
+const SHOW = 300;
+const DAY = 86_400_000;
+const gathered = new WeakMap();
+
+async function ownRecords(runner) {
+  const archived = [];
+  for (const p of runner.config?.projects ?? []) {
+    const mirrorPath = path.join(runner.mirrorsDir ?? '', `${p.repo.replace(/[^a-zA-Z0-9._-]/g, '_')}.git`);
+    if (runner.mirrorsDir && fs.existsSync(mirrorPath)) archived.push(...await readArchive({ mirrorPath, branch: p.branch ?? 'dev', repo: p.repo, sshKeyPath: p.sshKeyPath ?? null }));
+  }
+  const activity = { events: [] };
+  return { pc: runner.config?.pc ?? 'local', activity, runs: readRuns(runner.dataDir, { activity, active: new Set(runner.activeRuns?.keys?.() ?? []) }), archived };
+}
+
+async function gather(runner, port, fresh) {
+  const old = gathered.get(runner);
+  if (old && !fresh && Date.now() - old.at < KEEP_MS) return old;
+  const ov = await ask(nodeClient(runner, 'local', port), '/api/fleet/overview').catch(() => null);
+  const missing = [];
+  const parts = await Promise.all((runner.config?.ui?.peers ?? []).map(peer => ask(nodeClient(runner, peer.id, port), '/api/stats/runs')
+    .catch(err => { missing.push({ name: peer.name || peer.id, old: /Not found|404/.test(err?.message ?? '') }); return null; })));
+  const all = [await ownRecords(runner), ...parts.filter(Boolean)];
+  const tasks = [...(ov?.tasks ?? runner.getSnapshot?.().tasks ?? []), ...all.flatMap(p => p.archived ?? [])];
+  const out = { at: Date.now(), missing, ...buildRecords({ runs: all.flatMap(p => p.runs ?? []), tasks }) };
+  annotateTimings({ records: out.records, tasks, sources: all, now: out.at });
+  out.sources = all.map(({ pc, runs, activity }) => ({ pc, runs, activity: { firstAt: activity?.firstAt, incomplete: activity?.incomplete } }));
+  gathered.set(runner, out);
+  return out;
+}
+
+export async function handleInsightRoutes(req, res, url, route, { runner, port, sendJson, readJsonBody, loadFn = loadMemory, saveFn = saveMemoryChange }) {
+  if (!route.startsWith('/api/stats') && !route.startsWith('/api/memory') && !route.startsWith('/api/reports') && !route.startsWith('/api/routing')) return false;
+  const reply = (status, obj) => { sendJson(res, status, obj); return true; };
+  if (!runner?.dataDir) return reply(400, { error: '现在用不了' });
+  try {
+    if (route === '/api/routing/snapshots' && req.method === 'GET') {
+      const snapshots = runner.getRoutingSnapshots ? runner.getRoutingSnapshots({ forWire: true }) : [];
+      return reply(200, { ok: true, pc: runner.config?.pc ?? 'local', snapshots });
+    }
+    if (route === '/api/routing/preview' && req.method === 'GET') {
+      const repo = String(url.searchParams.get('repo') ?? '').trim();
+      const taskId = Number(url.searchParams.get('task'));
+      const roleId = String(url.searchParams.get('role') ?? '').trim();
+      if (!repo || !Number.isInteger(taskId) || taskId <= 0) {
+        return reply(400, { error: '请提供有效的 repo 和数字 task ID' });
+      }
+      const project = (runner.config?.projects ?? []).find(p => p.repo === repo);
+      if (!project) return reply(404, { error: `未找到项目：${repo}` });
+      const snap = runner.getSnapshot?.() ?? { tasks: [] };
+      const task = (snap.tasks ?? []).find(t => t.repo === repo && Number(t.id) === taskId)
+        ?? { id: taskId, repo, title: `#${taskId}` };
+      const role = (roleId && (project.roles ?? []).find(r => r.id === roleId))
+        ?? (project.roles ?? []).find(r => r.id === task.assignee)
+        ?? (project.roles ?? [])[0];
+      if (!role) return reply(400, { error: '该项目没有可用岗位' });
+      const peerSnapshots = [];
+      const peers = Array.isArray(runner.config?.ui?.peers) ? runner.config.ui.peers : [];
+      if (peers.length > 0) {
+        await Promise.all(peers.map(async peer => {
+          try {
+            const res = await ask(nodeClient(runner, peer.id, port), '/api/routing/snapshots');
+            if (Array.isArray(res?.snapshots)) {
+              runner.setPeerRoutingSnapshots?.(peer.id, res.snapshots);
+              peerSnapshots.push(...res.snapshots);
+            }
+          } catch { /* ignore unreachable or older peers */ }
+        }));
+      }
+      const decision = runner._previewAutoRouting
+        ? runner._previewAutoRouting({ project, role, task, peerSnapshots, preview: true })
+        : null;
+      return reply(200, {
+        ok: true,
+        repo,
+        task: taskId,
+        role: role.id,
+        decision: sanitizeAutoDecision(decision),
+      });
+    }
+    if (route === '/api/reports/batch' && req.method === 'GET') {
+      const repo = String(url.searchParams.get('repo') ?? '').trim() || null;
+      const reports = listBatchReports(runner.dataDir, { repo, limit: 20 });
+      return reply(200, { reports });
+    }
+    if (route === '/api/reports/batch' && req.method === 'POST') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const repo = String(body?.repo ?? '').trim() || null;
+      const snap = runner.getSnapshot?.() ?? { tasks: [] };
+      const data = await gather(runner, port, false).catch(() => ({ records: [], sources: [], missing: [], at: Date.now() }));
+      const report = buildBatchReport({
+        repo,
+        tasks: snap.tasks ?? [],
+        runs: data.records ?? [],
+        deviceUsage: data.sources ? deviceUsage({ sources: data.sources, since: 0, now: data.at, missing: data.missing }) : [],
+      });
+      const saved = saveBatchReport(runner.dataDir, report);
+      runner._writeAudit?.({ event: 'batch_report', source: String(req.headers['x-af-source'] || 'ui'), repo: report.repo, total: report.counts.total, done: report.counts.done });
+      return reply(200, { report: { id: saved?.id ?? '', ...report }, reports: listBatchReports(runner.dataDir, { repo, limit: 20 }) });
+    }
+    if (route === '/api/stats/runs' && req.method === 'GET') return reply(200, await ownRecords(runner));
+
+    if (route === '/api/stats' && req.method === 'GET') {
+      const q = url.searchParams;
+      const data = await gather(runner, port, q.get('fresh') === '1');
+      const days = Math.max(0, Math.min(3650, Number(q.get('days')) || 0));
+      const since = days ? data.at - days * DAY : 0;
+      const want = Object.fromEntries(['cli', 'role', 'repo', 'pc', 'model'].map(k => [k, q.get(k) ?? '']));
+      const by = ['cli', 'role', 'repo', 'pc', 'model'].includes(q.get('by')) ? q.get('by') : 'cli';
+      const records = filterRecords(data.records, { since, ...want });
+      const reviews = filterRecords(data.reviews, { since, ...want });
+      const values = key => [...new Set(data.records.map(r => r[key] || ''))].sort();
+      return reply(200, {
+        by, at: new Date(data.at).toISOString(), missing: data.missing,
+        devices: deviceUsage({ sources: data.sources, since, now: data.at, missing: data.missing }),
+        rows: summarize(records, by), total: summarize(records.map(r => ({ ...r, cli: 'all' })), 'cli')[0] ?? null,
+        reviews: { runs: reviews.length, failed: reviews.filter(r => r.status === 'env_error' || r.status === 'interrupted').length },
+        options: { cli: values('cli'), role: values('role'), repo: values('repo'), pc: values('pc'), model: values('model') },
+        records: [...records].sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, SHOW), more: Math.max(0, records.length - SHOW),
+      });
+    }
+
+    const change = route === '/api/memory/change' && req.method === 'POST';
+    if (!change && !(route === '/api/memory' && req.method === 'GET')) return reply(404, { error: '没有这个接口' });
+    const body = change ? await readJsonBody(req) : null;
+    const repo = String(change ? body?.repo ?? '' : url.searchParams.get('repo') ?? '').trim();
+    if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) return reply(400, { error: '缺少项目' });
+    const own = (runner.config?.projects ?? []).find(p => p.repo === repo);
+    const branch = own?.branch ?? (String((change ? body?.branch : url.searchParams.get('branch')) ?? '').trim() || 'dev');
+    if (branch.startsWith('-')) return reply(400, { error: '分支名不对' });
+    const where = { repo, url: own?.url ?? null, branch, sshKeyPath: own?.sshKeyPath ?? null };
+    if (!change) return reply(200, await loadFn(where));
+    if (resolveEffectiveNodeRole(runner.config ?? {}) === 'worker') return reply(403, { error: '这台是干活的电脑，请到主电脑上操作' });
+    const by = String(body?.by ?? '').trim();
+    if (/^lead:/i.test(by) && by.slice(5).trim().toLowerCase() !== repo.toLowerCase()) return reply(403, { error: '项目负责人只能改自己项目的记忆' });
+    const action = String(body?.action ?? '');
+    const mem = await saveFn({ ...where, by: by || '用户', change: { action, id: body?.id, text: body?.text, scope: body?.scope, source: body?.source || (action === 'add' ? '手动添加' : '') } });
+    runner._memory?.set(repo, memoryCounts(mem));
+    runner._writeAudit?.({ event: 'memory_change', source: String(req.headers['x-af-source'] || 'ui'), repo, action, by: by || '用户' });
+    return reply(200, mem);
+  } catch (err) {
+    return reply(400, { error: err?.message ?? '没有成功' });
+  }
+}

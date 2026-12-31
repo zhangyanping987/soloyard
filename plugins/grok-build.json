@@ -1,0 +1,94 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "grok-build",
+  "label": "Grok Build",
+  "about": "原来的 Cursor，擅长写代码",
+  "apps": [
+    "Grok Build",
+    "Cursor"
+  ],
+  "install": {
+    "script": {
+      "posix": "https://x.ai/cli/unified/install.sh",
+      "win32": "https://x.ai/cli/unified/install.ps1"
+    },
+    "bin": [
+      "grok"
+    ],
+    "sizeMb": 330,
+    "by": "x.ai 官方安装程序"
+  },
+  "tools": {
+    "grok": {
+      "displayName": "Grok Build",
+      "binaries": [
+        "grok"
+      ],
+      "args": [
+        "--no-auto-update",
+        "-p",
+        "{prompt}",
+        "--cwd",
+        "{workdir}",
+        "--always-approve"
+      ],
+      "login": {
+        "args": [
+          "login",
+          "--device-auth"
+        ],
+        "command": "grok login",
+        "env": [
+          "XAI_API_KEY"
+        ],
+        "mode": "url"
+      }
+    },
+    "cursor": {
+      "displayName": "Grok Build",
+      "binaries": [
+        "cursor-agent"
+      ],
+      "args": [
+        "-p",
+        "--force",
+        "--trust",
+        "--output-format",
+        "stream-json",
+        "--workspace",
+        "{workdir}",
+        "--model",
+        "{model}",
+        "{prompt}"
+      ],
+      "login": {
+        "args": [
+          "login"
+        ],
+        "command": "cursor-agent login",
+        "env": [
+          "CURSOR_API_KEY"
+        ],
+        "mode": "url"
+      },
+      "models": {
+        "args": [
+          "--list-models"
+        ],
+        "line": "^(?<id>[\\w.-]+) - (?<name>.+?)(?: \\((?<flags>[^()]*)\\))?$"
+      },
+      "facts": [
+        {
+          "args": [
+            "about",
+            "--format",
+            "json"
+          ],
+          "version": "cliVersion",
+          "latestVersion": "latestVersion",
+          "plan": "subscriptionTier"
+        }
+      ]
+    }
+  }
+}

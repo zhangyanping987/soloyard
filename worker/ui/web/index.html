@@ -1,0 +1,1101 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Soloyard 控制台</title>
+<link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+<header>
+  <div class="header-left">
+    <div class="brand"><span class="brand-mark">S</span><span>Soloyard</span></div>
+    <div class="stats" id="stats">加载中...</div>
+  </div>
+  <div class="actions">
+    <button class="primary" id="btnNewTask" title="派任务 (N)">派任务</button>
+    <button id="btnPeers">电脑</button>
+    <span class="sep"></span>
+    <button id="btnGithub" class="status-btn"><i class="dot" id="ghDot"></i><span id="ghLabel">GitHub</span></button>
+    <button id="btnRelay" class="status-btn"><i class="dot" id="relayDot"></i><span id="relayLabel">通知</span></button>
+    <div class="seg" id="modeSeg" role="group" aria-label="页面显示多少">
+      <button type="button" id="btnModeSimple" title="只看项目、任务和要你处理的">简略</button>
+      <button type="button" id="btnModeDetail" title="再加上每台电脑、最近动态和技术信息">详细</button>
+    </div>
+    <button id="btnResync" class="ghost" aria-label="刷新" title="刷新 (R)">↻</button>
+    <button type="button" id="btnHelp" class="ghost" aria-label="帮助" title="帮助和快捷键 (?)">?</button>
+    <button type="button" id="btnLang" class="ghost" aria-label="Switch language" title="Switch language / 切换语言">EN</button>
+    <div class="more-wrap" id="moreMenuWrap">
+      <button type="button" id="btnMoreMenu" class="ghost" aria-label="更多" title="更多" aria-haspopup="menu" aria-expanded="false">⋯</button>
+      <div class="more-pop" id="moreMenuPop" role="menu">
+        <button type="button" id="btnAddProject" role="menuitem">加入项目</button>
+        <button type="button" id="btnAccountsMenu" role="menuitem">账号与额度</button>
+        <button type="button" id="btnStats" role="menuitem">AI 成绩单</button>
+        <button type="button" id="btnMemory" role="menuitem">项目记忆</button>
+        <div class="more-div"></div>
+        <button type="button" id="btnPauseMenu" role="menuitem">暂停接活</button>
+        <button type="button" id="btnNodeSettings" role="menuitem">设置中心</button>
+        <button type="button" id="btnOpenWizard" role="menuitem">安装向导</button>
+        <button type="button" id="btnOpenGuide" role="menuitem">使用手册</button>
+      </div>
+    </div>
+  </div>
+</header>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<main>
+  <div id="nodeBar" class="node-bar" style="display:none;"></div>
+  <section id="readyStrip" class="ready-strip" style="display:none;" aria-label="就绪清单"></section>
+  <section id="inbox" class="inbox" style="display:none;" aria-label="要你处理"></section>
+  <div id="alerts"></div>
+  <div id="conflicts"></div>
+  <section id="kpiStrip" class="kpi-strip"></section>
+
+  <section class="onboarding" id="onboarding">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;width:100%;">
+      <div>
+        <h2 style="margin:0 0 4px;" id="obTitle">还没有加入项目</h2>
+        <div class="hint" id="obHint">跟着向导一步步来：登录 GitHub、选 AI 工具、选项目。不确定的可以先跳过。</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="primary" id="obGuide" onclick="location.href='/guide'">打开安装向导</button>
+        <button type="button" id="obAddFirst">直接加入项目</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="projectBoard" class="project-board" style="display:none;"></section>
+  <section id="resourceStrip" class="resource-strip detail-only" style="display:none;"></section>
+
+  <div class="toolbar">
+    <div class="filters" id="filters"></div>
+    <div class="toolbar-right">
+      <div class="search-wrap">
+        <input id="taskSearch" type="text" aria-label="搜索任务" placeholder="搜索任务" />
+      </div>
+      <button type="button" class="sm" id="btnShowDone" title="显示或隐藏已完成任务">已完成 (0)</button>
+      <div class="seg" role="group" aria-label="视图切换">
+        <button type="button" id="btnViewBoard" class="active">看板</button>
+        <button type="button" id="btnViewList">列表</button>
+        <button type="button" id="btnViewDeps" title="谁在等谁，先处理哪一件">关系图</button>
+      </div>
+    </div>
+  </div>
+  <div class="board" id="board"></div>
+  <section id="activity" class="activity detail-only" style="display:none;"></section>
+  <h2 class="section-title detail-only" id="fleetTitle" style="display:none;">电脑</h2>
+  <div id="fleetStrip" class="fleet-grid detail-only" style="display:none;"></div>
+  <details id="notices" class="notices" style="display:none;"></details>
+  <div class="health" id="health">正在读取...</div>
+
+</main>
+
+<!-- 任务详情抽屉 -->
+<dialog id="drawer">
+  <div class="modal-head">
+    <strong id="dTitle">任务详情</strong>
+    <button type="button" class="close-x" aria-label="关闭" onclick="document.getElementById('drawer').close()">✕</button>
+  </div>
+  <div id="dBody"></div>
+</dialog>
+
+<!-- 加入 / 管理项目弹窗 -->
+<dialog id="projectModal">
+  <div class="modal-head">
+    <strong id="pmTitle">加入项目</strong>
+    <button type="button" class="close-x" aria-label="关闭" onclick="document.getElementById('projectModal').close()">✕</button>
+  </div>
+  <div class="err-box" id="pmError"></div>
+  <div class="field" id="pmNodeWrap" style="display:none;">
+    <label for="pmTargetNode" id="pmNodeLabel">哪台电脑来接</label>
+    <select id="pmTargetNode"></select>
+  </div>
+  <div id="ghPickerNeedLogin" class="banner" style="display:none;margin-bottom:10px;">
+    <div>登录 GitHub 后可以直接点选你的项目，私有的也行</div>
+    <button type="button" class="sm primary" id="pmLoginGh">登录 GitHub</button>
+  </div>
+  <div class="field" id="ghPickerWrap" style="display:none;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <label for="ghRepoSearch">从我的 GitHub 里选</label>
+      <button type="button" class="sm" id="ghRefreshRepos">刷新列表</button>
+    </div>
+    <input id="ghRepoSearch" placeholder="搜索仓库名..." />
+    <div class="repo-list" id="ghRepoList"></div>
+    <details id="pmNewRepo" style="margin-top:6px;"><summary>还没有项目？新建一个</summary>
+      <div style="display:flex;gap:8px;margin-top:6px;"><input id="pmNewRepoName" placeholder="英文名，例如 my-shop" /><button type="button" class="sm primary" id="pmCreateRepo" style="white-space:nowrap;">建好并选中</button></div>
+      <div class="hint">会在你的 GitHub 里建一个别人看不到的私有项目。</div>
+    </details>
+  </div>
+  <div class="field">
+    <label for="pmRepo">或者直接粘贴项目网址</label>
+    <input id="pmRepo" placeholder="例如 https://github.com/账号名/项目名" />
+  </div>
+  <div class="field">
+    <label for="pmDisplayName">项目的中文名（可不填）</label>
+    <input id="pmDisplayName" placeholder="例如 我的游戏" />
+  </div>
+  <div class="field">
+    <label class="inline-check" style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-weight:500;">
+      <input type="checkbox" id="pmObserveOnly" style="width:auto;" />
+      只看进度，这台电脑不干活
+      <span class="help-tip" tabindex="0" role="button" aria-label="查看通俗说明" data-help="适合只用来查看和派任务的电脑。">?</span>
+    </label>
+  </div>
+  <div class="field" id="pmRolesSection">
+    <div id="pmTeams" style="margin-bottom:10px;"></div>
+    <label>这台电脑负责的岗位</label>
+    <div id="pmRolePresets" class="quick-tags detail-only" style="margin-bottom:6px;">
+    </div>
+    <div id="pmRoles"></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;"><button type="button" class="sm" id="pmAddRole">+ 增加空白岗位</button><button type="button" class="sm detail-only" id="pmSaveTeam">把这些岗位存成模板</button></div>
+  </div>
+  <div class="field" id="pmPrepareWrap" style="display:none;">
+    <label class="inline-check" style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-weight:500;">
+      <input type="checkbox" id="pmPrepare" checked style="width:auto;" />
+      顺便把项目准备好（推荐）
+    </label>
+    <div class="hint">会往项目里加任务表和检查规则，已有的不动。没有它们，AI 做完的活交不上来。</div>
+  </div>
+  <div class="field" id="pmMergeWrap" style="display:none;">
+    <label for="pmMergeBy">做完的活由谁测试并合并</label>
+    <select id="pmMergeBy"></select>
+    <div class="hint" id="pmMergeHint"></div>
+  </div>
+  <div class="field" id="pmSyncPeersWrap" style="display:none;">
+    <label class="inline-check" style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-weight:500;">
+      <input type="checkbox" id="pmSyncPeers" checked style="width:auto;" />
+      同时加到其他已连接的电脑上
+      <span class="help-tip" tabindex="0" role="button" aria-label="查看通俗说明" data-help="不会改动其他电脑上已经配好的岗位。">?</span>
+    </label>
+  </div>
+  <details>
+    <summary>高级选项（一般不用改）</summary>
+    <div class="field" style="margin-top:8px;">
+      <label for="pmBranch">AI 的成果合并到哪个分支</label>
+      <input id="pmBranch" value="dev" />
+    </div>
+    <div class="field" style="margin-bottom:8px;">
+      <label for="pmSetup">开工前先运行的命令（可不填）</label>
+      <input id="pmSetup" placeholder="例如 npm ci" />
+      <div class="hint">用来装项目要的东西。依赖没变就不会重复跑；没跑成会告诉 AI 去处理。</div>
+    </div>
+    <div class="settings-grid">
+      <div class="field" style="margin:0;">
+        <label for="pmReviewMode">项目默认验收方式</label>
+        <select id="pmReviewMode">
+          <option value="">跟随全局默认</option>
+          <option value="auto">负责人先验，拿不准交总经理</option>
+          <option value="manager">总经理直接验收</option>
+          <option value="manual">由我验收</option>
+        </select>
+      </div>
+      <div class="field" style="margin:0;">
+        <label for="pmMaxRework">项目自动返工上限（留空跟随全局）</label>
+        <input id="pmMaxRework" type="number" min="0" max="10" placeholder="例如 2" />
+      </div>
+    </div>
+  </details>
+  <div class="modal-foot">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;"><button type="button" id="pmMove" style="display:none;">搬到别的电脑</button><button type="button" id="pmExport" style="display:none;">导出设置</button><button type="button" class="danger" id="pmDelete" style="display:none;">移除</button></div>
+    <div style="display:flex;gap:8px;">
+      <button type="button" onclick="document.getElementById('projectModal').close()">取消</button>
+      <button type="button" class="primary" id="pmSave">保存</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- 搬项目、导入导出弹窗 -->
+<dialog id="transferModal">
+  <div class="modal-head">
+    <strong>搬项目、导入导出</strong>
+    <button type="button" class="close-x" aria-label="关闭" onclick="document.getElementById('transferModal').close()">✕</button>
+  </div>
+  <div class="seg" role="group" aria-label="要做什么" style="margin-bottom:12px;">
+    <button type="button" data-tf-tab="move">换一台电脑做</button>
+    <button type="button" data-tf-tab="export">导出</button>
+    <button type="button" data-tf-tab="import">导入</button>
+  </div>
+  <div class="err-box" id="tfError"></div>
+  <div id="tfBody"></div>
+  <div class="modal-foot">
+    <span></span>
+    <div style="display:flex;gap:8px;">
+      <button type="button" onclick="document.getElementById('transferModal').close()">取消</button>
+      <button type="button" class="primary" id="tfGo">开始搬</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- 登录 GitHub 弹窗 -->
+<dialog id="githubModal">
+  <div class="modal-head">
+    <strong id="ghTitle">登录 GitHub</strong>
+    <button type="button" class="close-x" aria-label="关闭" onclick="stopGhPoll();document.getElementById('githubModal').close()">✕</button>
+  </div>
+  <div class="err-box" id="ghError"></div>
+  <div id="ghLoggedInPane" style="display:none;">
+    <div class="banner ok">
+      <div>已登录：<b id="ghUsernameLabel"></b>（来自<span id="ghMethodLabel"></span>）</div>
+    </div>
+    <div id="ghQuotaBox" style="margin-top:12px;"></div>
+    <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
+      <button type="button" class="primary" id="ghBtnPickAfter">选择项目</button>
+      <button type="button" id="ghBtnRefreshRepos2">刷新项目列表</button>
+      <button type="button" class="danger" id="ghBtnLogout">退出登录</button>
+    </div>
+  </div>
+  <div id="ghLoginPane" style="display:none;">
+    <div id="ghScanLocalBox" class="banner" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+      <span>这台电脑以前登录过 GitHub 的话，可以直接用。</span>
+      <button type="button" class="sm" id="ghScanLocalBtn">找一下</button>
+    </div>
+    <div id="ghSyncFromHubBox" class="banner ok" style="display:none;margin-bottom:12px;">
+      <div id="ghSyncFromHubText"></div>
+      <button type="button" class="primary sm" id="ghSyncFromHubBtn">用同一个账号登录</button>
+    </div>
+    <div id="ghDeviceSection" style="margin-bottom:14px;">
+      <div class="hint" style="margin-bottom:8px;">方法一（推荐）：在浏览器里登录，把下面给的验证码填进去。</div>
+      <button type="button" class="primary" id="ghStartDevice">用浏览器登录</button>
+      <div id="ghDeviceBox" style="display:none;margin-top:10px;">
+        <div class="code-box">
+          <span class="code-val" id="ghDeviceCode">----</span>
+          <button type="button" class="sm" id="ghCopyCode">复制验证码</button>
+        </div>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <a class="btn-link" id="ghDeviceLink" href="https://github.com/login/device" target="_blank" rel="noopener">打开 GitHub 授权页</a>
+          <span class="hint" id="ghPollHint">等你在浏览器里点同意...</span>
+        </div>
+      </div>
+    </div>
+    <details id="ghTokenDetails">
+      <summary>方法二：粘贴 GitHub 密钥</summary>
+      <div style="margin:8px 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <a class="btn-link" href="https://github.com/settings/tokens/new?scopes=repo,workflow&description=soloyard" target="_blank" rel="noopener">去 GitHub 生成密钥</a>
+        <span class="hint">需要的权限已经选好，拉到最下面点绿色按钮，复制后粘贴到这里</span>
+      </div>
+      <div class="field" style="margin-bottom:8px;">
+        <input id="ghTokenInput" type="password" placeholder="粘贴后会自动登录" />
+      </div>
+      <button type="button" class="primary" id="ghTokenSave">登录</button>
+    </details>
+  </div>
+</dialog>
+
+<!-- 统一设置中心弹窗 -->
+<dialog id="relayModal" class="settings-modal">
+  <div class="modal-head">
+    <span style="display:inline-flex;align-items:center;gap:8px;"><strong>设置中心</strong><span class="pill" id="rmTargetBadge">本机</span></span>
+    <button type="button" class="close-x" aria-label="关闭" onclick="document.getElementById('relayModal').close()">✕</button>
+  </div>
+  <div class="settings-shell">
+    <nav class="settings-nav" aria-label="设置分组">
+      <button type="button" class="active" data-settings-tab="devices">设备管理</button>
+      <button type="button" data-settings-tab="models">AI 软件与模型</button>
+      <button type="button" class="detail-only" data-settings-tab="roles">岗位与分工</button>
+      <button type="button" class="detail-only" data-settings-tab="schedule">任务调度</button>
+      <button type="button" class="detail-only" data-settings-tab="review">验收与自动化</button>
+      <button type="button" data-settings-tab="notify">通知与汇报</button>
+      <button type="button" data-settings-tab="security">安全与权限</button>
+    </nav>
+    <div class="settings-body">
+      <div class="err-box" id="rmError"></div>
+
+      <!-- 1. 设备管理 -->
+      <div class="settings-pane active" data-settings-pane="devices">
+        <div class="settings-section">
+          <h4>本机身份</h4>
+          <div class="settings-grid">
+            <div class="field" style="margin:0;">
+              <label for="rmPc">电脑名字（小写英文）</label>
+              <input id="rmPc" placeholder="例如 pc-a / pc-b / laptop" />
+            </div>
+            <div class="field" style="margin:0;">
+              <label for="rmNodeRole">这台电脑的角色</label>
+              <select id="rmNodeRole">
+                <option value="auto">自动判断（推荐）</option>
+                <option value="standalone">单机模式</option>
+                <option value="hub">主电脑（派任务/看全局）</option>
+                <option value="worker">分电脑（只干活）</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <div class="settings-section">
+          <h4>外观与开机自启</h4>
+          <div class="settings-actions">
+            <button type="button" id="btnTheme">主题：自动</button>
+            <button type="button" id="btnSettingsLang">语言：中文</button>
+            <span id="rmAutoStartBox" class="hint" style="display:inline-flex;align-items:center;gap:8px;"></span>
+          </div>
+        </div>
+        <div class="settings-section">
+          <h4>多设备连接</h4>
+          <div class="settings-actions">
+            <button type="button" id="rmOpenPeersBtn">管理已连接电脑与配对码</button>
+            <a href="/guide#mode" style="text-decoration:none;"><button type="button">换一种搭配（怎么通知、谁合并）</button></a>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. AI 软件与模型 -->
+      <div class="settings-pane" data-settings-pane="models">
+        <div class="settings-section">
+          <h4>AI 软件与模型列表</h4>
+          <div class="hint">模型名单是每天问工具要来的。优先顺序：任务里选的 → 岗位里选的 → 这里选的 → 工具自己的默认。</div>
+          <div id="rmModelProfilesBox" style="display:flex;flex-direction:column;gap:8px;margin-top:6px;"></div>
+        </div>
+        <div class="settings-section detail-only">
+          <h4>额度优先级策略</h4>
+          <div class="field" style="margin:0;">
+            <label class="check-line"><input type="checkbox" id="rmPreferExpiring" /> 优先使用即将到期的额度</label>
+          </div>
+          <div class="field" style="margin:0;">
+            <label class="check-line"><input type="checkbox" id="rmResumeCodex" /> 额度恢复后续接 Codex 任务</label>
+            <div class="hint">额度确认恢复后，使用原先的 Codex 会话和工作区继续。</div>
+          </div>
+          <div class="field" style="margin:0;">
+            <label class="check-line"><input type="checkbox" id="rmAutoRouting" /> Auto 智能路由（仅在显式选择 auto 时自动挑选工具与模型）</label>
+            <div class="hint">不会覆盖任务、岗位、项目或工具里明确指定的模型，也不会影响断点续接的任务。</div>
+          </div>
+          <div class="field" style="margin:0;">
+            <label for="rmReservedClis">保留的 AI 工具（不自动派活，逗号分隔）</label>
+            <input id="rmReservedClis" placeholder="例如 codex, gemini" />
+            <div class="hint">填在这里的工具会被自动调度跳过，留给你手动使用。</div>
+          </div>
+        </div>
+        <div class="settings-section">
+          <h4>账号与工具入口</h4>
+          <div class="field" style="margin:0;">
+            <label class="check-line"><input type="checkbox" id="rmMulti" /> 多账号：同一个 AI 可以加几个账号</label>
+            <div class="hint" id="rmMultiHint"></div>
+          </div>
+          <div class="settings-actions">
+            <button type="button" id="btnTopClis">AI 工具管理</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. 岗位与分工 -->
+      <div class="settings-pane" data-settings-pane="roles">
+        <div class="settings-section">
+          <h4>项目岗位总览</h4>
+          <div id="rmRolesOverview" class="hint">正在读取项目与岗位...</div>
+          <div class="settings-actions" style="margin-top:6px;">
+            <button type="button" id="rmOpenAddProjectBtn">加入或管理项目</button>
+            <button type="button" id="btnTransfer">搬项目、导入导出</button>
+            <button type="button" id="btnAgentSetup">让外部 AI 来操作 (MCP)</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. 任务调度 -->
+      <div class="settings-pane" data-settings-pane="schedule">
+        <div class="settings-section">
+          <h4>并行与顺序</h4>
+          <div class="settings-grid">
+            <div class="field" style="margin:0;">
+              <label for="rmSlots">最多同时做几个任务</label>
+              <input id="rmSlots" type="number" min="1" max="16" value="2" />
+              <div class="hint">普通电脑建议 2，开太多容易占满内存。</div>
+            </div>
+            <div class="field" style="margin:0;">
+              <label for="rmScheduleMode">默认执行策略</label>
+              <select id="rmScheduleMode">
+                <option value="auto_parallel">能并行就并行，否则连续执行</option>
+                <option value="sequential">严格按顺序连续执行</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <div class="settings-section">
+          <h4>死循环与异常熔断</h4>
+          <div class="hint">触发后自动停下并保留现场，不会过夜空转烧额度。填 0 表示关闭该项。</div>
+          <div class="settings-grid">
+            <div class="field" style="margin:0;">
+              <label for="rmGuardRepeat">连续相同报错上限（次）</label>
+              <input id="rmGuardRepeat" type="number" min="0" max="20" value="4" />
+            </div>
+            <div class="field" style="margin:0;">
+              <label for="rmGuardIdle">无进展超时（分钟）</label>
+              <input id="rmGuardIdle" type="number" min="0" max="120" value="25" title="录像、打包这类重活，和做完才出声的工具，至少等 60 分钟" />
+            </div>
+            <div class="field" style="margin:0;">
+              <label for="rmGuardDelFiles">单次删文件上限（个）</label>
+              <input id="rmGuardDelFiles" type="number" min="0" max="500" value="15" />
+            </div>
+            <div class="field" style="margin:0;">
+              <label for="rmGuardDelLines">单次删行上限（行）</label>
+              <input id="rmGuardDelLines" type="number" min="0" max="10000" value="500" />
+            </div>
+          </div>
+        </div>
+        <div class="settings-section">
+          <h4>每日运行预算与共享缓存</h4>
+          <div class="settings-grid">
+            <div class="field" style="margin:0;">
+              <label for="rmBudgetRuns">每日最多运行次数（0=不限）</label>
+              <input id="rmBudgetRuns" type="number" min="0" max="500" value="0" />
+            </div>
+            <div class="field" style="margin:0;">
+              <label for="rmBudgetMins">每日最多耗时分钟（0=不限）</label>
+              <input id="rmBudgetMins" type="number" min="0" max="5000" value="0" />
+            </div>
+          </div>
+          <details style="margin:0;">
+            <summary>共享包缓存目录（可选，留空不共享）</summary>
+            <div class="settings-grid" style="margin-top:8px;">
+              <div class="field" style="margin:0;"><label for="rmCachePnpm">PNPM_STORE_DIR</label><input id="rmCachePnpm" placeholder="/var/cache/pnpm" /></div>
+              <div class="field" style="margin:0;"><label for="rmCachePip">PIP_CACHE_DIR</label><input id="rmCachePip" placeholder="/var/cache/pip" /></div>
+              <div class="field" style="margin:0;"><label for="rmCacheUv">UV_CACHE_DIR</label><input id="rmCacheUv" placeholder="/var/cache/uv" /></div>
+              <div class="field" style="margin:0;"><label for="rmCacheCargo">CARGO_HOME</label><input id="rmCacheCargo" placeholder="/var/cache/cargo" /></div>
+            </div>
+          </details>
+        </div>
+      </div>
+
+      <!-- 5. 验收与自动化 -->
+      <div class="settings-pane" data-settings-pane="review">
+        <div class="settings-section">
+          <h4>验收方式与独立配置</h4>
+          <div class="settings-grid">
+            <div class="field" style="margin:0;">
+              <label for="rmReviewDefaultMode">默认验收方式</label>
+              <select id="rmReviewDefaultMode">
+                <option value="auto">边做边验（负责人初验，拿不准交总经理）</option>
+                <option value="auto+batch">边做边验＋二次验收（推荐）</option>
+                <option value="manager">总经理直接验收</option>
+                <option value="manual">人工验收</option>
+                <option value="step">逐项验收（通过后再继续）</option>
+                <option value="concentrated">集中验收（整批后统一验收）</option>
+              </select>
+            </div>
+            <div class="field" style="margin:0;">
+              <label for="rmReviewReviewer">验收人</label>
+              <select id="rmReviewReviewer">
+                <option value="lead">项目负责人</option>
+                <option value="gm">总经理</option>
+                <option value="custom">指定 AI 工具</option>
+                <option value="user">用户本人</option>
+              </select>
+            </div>
+            <div class="field" style="margin:0;">
+              <label for="rmReviewCli">用哪个 AI 验收</label>
+              <select id="rmReviewCli"></select>
+            </div>
+            <div class="field" style="margin:0;">
+              <label>验收用的模型</label>
+              <div id="rmReviewPick"></div>
+            </div>
+            <div class="field" style="margin:0;">
+              <label for="rmReviewTiming">验收时机</label>
+              <select id="rmReviewTiming">
+                <option value="immediate">立即验收</option>
+                <option value="batch_end">整批结束后验收</option>
+                <option value="manual">手动触发</option>
+              </select>
+            </div>
+            <div class="field" style="margin:0;">
+              <label for="rmReviewOnFailure">验收失败处理</label>
+              <select id="rmReviewOnFailure">
+                <option value="retry">自动重试</option>
+                <option value="fallback_ai">切换备用 AI</option>
+                <option value="manual">等待人工处理</option>
+              </select>
+            </div>
+          </div>
+          <div class="settings-grid" style="margin-top:4px;">
+            <label class="check-line"><input type="checkbox" id="rmReviewAutoRework" checked /> 开启自动返工</label>
+            <div class="field" style="margin:0;">
+              <label for="rmReviewMaxRework">自动返工上限（次，超过后升级）</label>
+              <input id="rmReviewMaxRework" type="number" min="0" max="10" value="2" />
+            </div>
+          </div>
+          <div class="settings-grid" style="margin-top:4px;">
+            <label class="check-line"><input type="checkbox" id="rmSecondaryEnabled" /> 开启二次验收</label>
+            <div class="field" style="margin:0;">
+              <label for="rmSecondaryReviewer">二次复核人</label>
+              <select id="rmSecondaryReviewer">
+                <option value="gm">总经理</option>
+                <option value="user">用户本人</option>
+                <option value="lead">项目负责人</option>
+              </select>
+            </div>
+          </div>
+          <div class="hint">决策升级顺序：负责人 → 总经理 → 用户。项目和派单设置可覆盖这里的全局默认值。</div>
+        </div>
+        <div class="settings-section">
+          <h4>主控建议与可选模块</h4>
+          <div class="field" id="rmAdviceBox" style="display:none;margin:0;">
+            <label for="rmAdvice">任务卡住或等你验收时</label>
+            <select id="rmAdvice">
+              <option value="off">等我自己看</option>
+              <option value="suggest">主控 AI 先给意见，我点了才做</option>
+              <option value="auto">主控 AI 有把握的直接处理，其余等我点</option>
+            </select>
+            <div class="hint">删东西、花钱、登录、放宽权限和标了“要你定”的，永远等你点。</div>
+          </div>
+          <div id="rmEnvToolsBox" class="hint">正在检查可选基础工具...</div>
+        </div>
+      </div>
+
+      <!-- 6. 通知与汇报 -->
+      <div class="settings-pane" data-settings-pane="notify">
+        <div class="settings-section">
+          <h4>云通知连接</h4>
+          <div class="field" style="margin:0;">
+            <label for="rmJoinPaste">粘贴接入指令（自动填好下面几项）</label>
+            <input id="rmJoinPaste" placeholder="粘贴整行 soloyard join https://... token --pc 名字" />
+            <div class="hint">在云服务器上加电脑时会给出这一整行。</div>
+          </div>
+          <div class="radio-cards" style="margin:0;">
+            <label class="radio-card" id="rcBell">
+              <input type="radio" name="rmMode" value="bell-sse" />
+              <span><b>云服务器通知</b><br/><span class="hint">有新任务几秒内知道，多台电脑选这个</span></span>
+            </label>
+            <label class="radio-card" id="rcDirect">
+              <input type="radio" name="rmMode" value="direct" />
+              <span><b>自己定时看</b><br/><span class="hint">不用服务器，每分钟看一次 GitHub</span></span>
+            </label>
+          </div>
+          <div id="rmBellFields">
+            <div class="field">
+              <label for="rmUrl">云服务器地址</label>
+              <input id="rmUrl" placeholder="例如 https://relay.example.com/bell" />
+            </div>
+            <div class="field" style="margin:0;">
+              <label for="rmToken">这台电脑的密钥</label>
+              <input id="rmToken" type="password" placeholder="在云服务器上加电脑时给的密钥" />
+              <div class="hint" id="rmTokenHint"></div>
+            </div>
+          </div>
+        </div>
+        <div class="settings-section">
+          <h4>自动汇报与提醒</h4>
+          <label class="check-line"><input type="checkbox" id="rmAutoBatchReport" checked /> 整批任务完成后自动生成统一汇报</label>
+          <label class="check-line"><input type="checkbox" id="rmAlertOnlyActionable" checked /> 仅在需要人工处理或出现异常时提醒我</label>
+          <div class="settings-actions">
+            <button type="button" id="btnFeedback">问题反馈</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 7. 安全与权限 -->
+      <div class="settings-pane" data-settings-pane="security">
+        <div class="settings-section detail-only">
+          <h4>沙箱隔离</h4>
+          <div class="field" style="margin:0;max-width:300px;">
+            <label for="rmSandboxBackend">沙箱模式</label>
+            <select id="rmSandboxBackend">
+              <option value="auto">自动推荐（Linux 用 bwrap）</option>
+              <option value="bwrap">bwrap 隔离</option>
+              <option value="container">容器隔离（Docker / Podman）</option>
+              <option value="env-only">仅脱敏环境变量（兼容模式）</option>
+            </select>
+          </div>
+        </div>
+        <div class="settings-section">
+          <h4>更新、清理与审计</h4>
+          <div class="settings-actions">
+            <button type="button" id="btnUpgrade">检查更新</button>
+            <button type="button" id="btnGc">清理旧日志和没人用的文件夹</button>
+            <button type="button" id="btnAudit">操作记录</button>
+          </div>
+          <div class="hint">清理会自动跳过含未提交改动的工作区，不会丢代码。</div>
+        </div>
+        <div class="danger-zone">
+          <h4>危险操作</h4>
+          <div class="hint">暂停后正在做的任务会继续完成，新任务暂不接单；重启会短暂中断控制台连接。</div>
+          <div class="settings-actions">
+            <button type="button" id="btnPause">暂停接活</button>
+            <button type="button" id="rmRestartBtn" class="danger">重启后台服务</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="modal-foot">
+    <span class="hint">修改仅保存在当前选中的电脑上</span>
+    <div style="display:flex;gap:8px;">
+      <button type="button" onclick="document.getElementById('relayModal').close()">取消</button>
+      <button type="button" class="primary" id="rmSave">保存</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- AI 成绩单 -->
+<dialog id="statsModal">
+  <div class="modal-head">
+    <strong>AI 成绩单</strong>
+    <button type="button" class="close-x" aria-label="关闭" onclick="document.getElementById('statsModal').close()">✕</button>
+  </div>
+  <div id="statsBody"></div>
+</dialog>
+
+<!-- 项目记忆 -->
+<dialog id="memoryModal">
+  <div class="modal-head">
+    <strong>项目记忆</strong>
+    <button type="button" class="close-x" aria-label="关闭" onclick="document.getElementById('memoryModal').close()">✕</button>
+  </div>
+  <p class="hint" style="margin:0 0 10px;">定下来的事写在这里，换电脑、换 AI 也不用再讲一遍。各个项目分开记，存在项目自己的仓库里。</p>
+  <select id="memoryRepo" aria-label="哪个项目" style="margin-bottom:10px;"></select>
+  <div id="memoryBody"></div>
+</dialog>
+
+<!-- 检查更新弹窗 -->
+<dialog id="upgradeModal">
+  <div class="modal-head">
+    <strong>更新</strong>
+    <button type="button" class="close-x" aria-label="关闭" onclick="document.getElementById('upgradeModal').close()">✕</button>
+  </div>
+  <div id="umBody" class="hint">正在检查更新...</div>
+  <div class="modal-foot">
+    <div id="umVersion" class="hint"></div>
+    <div style="display:flex;gap:8px;">
+      <button type="button" id="umRecheck">重新检查</button>
+      <button type="button" class="primary" id="umApply" style="display:none;">更新</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- 接入 Grok Bot（网址触发） -->
+<dialog id="grokBotModal" style="width:min(620px,95vw);">
+  <div class="modal-head">
+    <strong>接入 Grok Bot <span class="hint" id="gbNode"></span></strong>
+    <button type="button" class="close-x" aria-label="关闭" onclick="document.getElementById('grokBotModal').close()">✕</button>
+  </div>
+  <div class="err-box" id="gbError"></div>
+  <p class="hint" style="margin:0 0 12px;">接好后，有任务时直接叫醒它；它做完推到 GitHub 的临时分支，再走平常的检查和验收。</p>
+  <div class="field">
+    <b>先选对电脑</b>
+    <div class="hint">Grok Bot 通过网址接活，Grok Build 用本机命令行。每个 Bot 只接一次。用显卡或本机软件时，请在 Bot 绑定的电脑接入，干活期间别切换电脑。纯云端任务选一台常开电脑即可。</div>
+    <label for="gbId">代号</label>
+    <input id="gbId" type="text" maxlength="32" autocomplete="off" placeholder="grok-bot" />
+    <label for="gbName">显示名</label>
+    <input id="gbName" type="text" maxlength="60" autocomplete="off" placeholder="Grok Bot" />
+    <div class="hint">另一个 Bot 请用不同的代号和网址，例如 grok-bot-2。</div>
+  </div>
+  <div class="field">
+    <b>1. 让它能推代码</b>
+    <div class="hint">在 Grok Bot 里连上 GitHub，并允许它写要用的仓库。只给要用的仓库就行。</div>
+  </div>
+  <div class="field">
+    <b>2. 把这段话发给它，建一个自动任务</b>
+    <pre id="gbText" style="margin:6px 0;white-space:pre-wrap;"></pre>
+    <div><button type="button" class="sm" id="gbCopy">复制这段话</button></div>
+  </div>
+  <div class="field">
+    <b>3. 打开那个自动任务的 Webhook 一栏，把两样粘贴过来</b>
+    <label for="gbUrl" style="margin-top:8px;">网址</label>
+    <input id="gbUrl" type="text" inputmode="url" autocomplete="off" placeholder="https://..." />
+    <label for="gbKey" style="margin-top:8px;">密钥</label>
+    <input id="gbKey" type="password" autocomplete="new-password" />
+    <div class="hint">只存在这台电脑上，不会进仓库，也不会再显示出来。</div>
+  </div>
+  <div class="modal-foot">
+    <button type="button" class="primary" id="gbSave">保存并试叫一次</button>
+  </div>
+</dialog>
+
+<!-- 插件：每个 AI 能开哪些功能、各要什么权限 -->
+<dialog id="pluginsModal" style="width:min(680px,95vw);">
+  <div class="modal-head">
+    <strong>AI 插件 <span class="hint" id="pluginsNode"></span></strong>
+    <button type="button" class="close-x" aria-label="关闭" onclick="document.getElementById('pluginsModal').close()">✕</button>
+  </div>
+  <div id="pluginsBox"></div>
+</dialog>
+
+<!-- 管理 AI 工具（CLI）弹窗 -->
+<dialog id="cliModal" style="width:min(740px,95vw);">
+  <div class="modal-head">
+    <strong>AI 工具</strong>
+    <button type="button" class="close-x" aria-label="关闭" onclick="document.getElementById('cliModal').close()">✕</button>
+  </div>
+  <div class="err-box" id="cliError"></div>
+  <div id="envBox" class="env-box"></div>
+  <div id="cliDiscovered" style="display:none;margin-bottom:12px;"></div>
+  <div id="cliSmokeResult" style="display:none;margin-bottom:10px;"></div>
+  <div id="cliList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;"></div>
+  <details id="cliAddDetails">
+    <summary>+ 添加别的 AI 工具（命令行）</summary>
+    <div class="field" style="margin-top:8px;">
+      <label for="caName">代号（小写英文或数字）</label>
+      <input id="caName" placeholder="例如 workbuddy" />
+    </div>
+    <div class="field">
+      <label for="caDisplay">显示名称</label>
+      <input id="caDisplay" placeholder="例如 WorkBuddy" />
+    </div>
+    <div class="field">
+      <label for="caBin">命令名或完整路径</label>
+      <input id="caBin" placeholder="例如 workbuddy-cli 或 /home/user/.npm-global/bin/doubao" />
+    </div>
+    <div class="field">
+      <label for="caProtocol">怎么调用</label>
+      <select id="caProtocol">
+        <option value="cli">每次运行一条命令（默认）</option>
+        <option value="acp">ACP 协议</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="caArgs">命令后面的参数（{prompt} 会换成任务内容，{workdir} 换成项目文件夹，{title} 换成会话名）</label>
+      <input id="caArgs" value="-p {prompt}" />
+    </div>
+    <button type="button" class="primary" id="caSave">保存</button>
+  </details>
+  <div class="modal-foot">
+    <span></span>
+    <div style="display:flex;gap:8px;">
+      <button type="button" id="cliSmokeAll">全部测试</button>
+      <button type="button" id="cliRescan">重新检测</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- 登录 / 配置单个 CLI 弹窗 -->
+<dialog id="cliLoginModal">
+  <div class="modal-head">
+    <strong id="clmTitle">登录</strong>
+    <button type="button" class="close-x" aria-label="关闭" onclick="closeCliLoginModal()">✕</button>
+  </div>
+  <div class="err-box" id="clmError"></div>
+  <div id="clmLocalReuseBox" class="banner ok" style="display:none;margin-bottom:12px;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"></div>
+  <div id="clmWebSection" style="margin-bottom:14px;">
+    <div class="hint" style="margin-bottom:8px;">方法一：在网页里登录</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+      <button type="button" class="primary" id="clmStartBtn">开始登录</button>
+      <button type="button" id="clmCancelBtn" style="display:none;">取消登录</button>
+    </div>
+    <div id="clmStatusBox" style="margin-top:8px;"></div>
+    <div id="clmQrBox" style="display:none;margin-top:10px;text-align:center;"></div>
+    <div id="clmUrls" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;"></div>
+    <div id="clmCodeBox" style="display:none;"></div>
+    <div id="clmBackBox" style="display:none;margin-top:10px;">
+      <div class="hint" id="clmBackHint" style="margin-bottom:6px;"></div>
+      <div style="display:flex;gap:8px;">
+        <input id="clmBackUrl" placeholder="http://127.0.0.1:…" autocomplete="off" style="flex:1;" />
+        <button type="button" class="primary" id="clmBackSend">交过去</button>
+      </div>
+    </div>
+    <pre id="clmOutput" style="display:none;margin-top:8px;max-height:180px;"></pre>
+  </div>
+  <div id="clmCmdSection" class="pair-box" style="margin-bottom:14px;display:none;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <span class="hint" id="clmCmdHint">也可以在这台电脑的终端里运行：</span>
+      <button type="button" class="sm" id="clmCopyCmd">复制命令</button>
+    </div>
+    <code id="clmCmdText" style="font-size:12px;"></code>
+  </div>
+  <details id="clmEnvDetails" style="margin-top:12px;">
+    <summary>方法二：填 API 密钥（只存在这台电脑上，用多少付多少）</summary>
+    <div id="clmConfiguredKeys" style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;"></div>
+    <div style="display:grid;grid-template-columns:1fr 1.3fr auto;gap:8px;align-items:center;">
+      <select id="clmKeySelect"></select>
+      <input id="clmKeyVal" type="password" placeholder="粘贴密钥" />
+      <button type="button" class="primary" id="clmKeySave">保存密钥</button>
+    </div>
+    <div id="clmCustomKeyWrap" style="margin-top:6px;display:none;">
+      <input id="clmCustomKeyName" placeholder="密钥的名字，例如 MY_API_KEY" />
+    </div>
+  </details>
+</dialog>
+
+<!-- 多机管理弹窗 -->
+<dialog id="peersModal">
+  <div class="modal-head">
+    <strong>电脑</strong>
+    <button type="button" class="close-x" aria-label="关闭" onclick="document.getElementById('peersModal').close()">✕</button>
+  </div>
+  <div class="err-box" id="peersError"></div>
+  <div class="hint" style="margin-bottom:10px;">在这里把其他电脑连进来，之后都能在这个页面上看进度、派任务。</div>
+  <div class="pair-section">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <strong>通过云服务器连接（推荐）<span class="help-tip" tabindex="0" role="button" aria-label="查看通俗说明" data-help="两台电脑不在同一个网络也能连，内容全程加密，不用改路由器。">?</span></strong>
+      <span id="raRelayBadge" class="pill">检测中</span>
+    </div>
+    <div id="raRelaySummary" class="hint">内容全程加密，不用开端口。</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="sm primary" id="raRelayEnableBtn" style="display:none;">生成配对码</button>
+      <button type="button" class="sm" id="raRelayRotateBtn" style="display:none;">换一个配对码</button>
+    </div>
+    <div id="raRelayCodeBox"></div>
+  </div>
+  <details style="margin-top:8px;">
+    <summary>同一个局域网里直接连（可选）</summary>
+    <div class="field" style="margin-top:8px;margin-bottom:4px;">
+      <div id="raSummary" class="hint">加载中...</div>
+      <div class="hint" style="color:var(--warn);">只在自己家或公司的网络里用；不在一个网络请用上面的方式。</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
+        <button type="button" id="raToggleBtn">开启局域网访问</button>
+        <button type="button" id="raRotateBtn" style="display:none;">换一个配对码</button>
+        <button type="button" class="primary" id="raRestartBtn" style="display:none;">重启生效</button>
+      </div>
+      <div id="raCodes" style="display:flex;flex-direction:column;gap:8px;margin-top:8px;"></div>
+    </div>
+  </details>
+  <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;" />
+  <div class="field">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <label style="margin:0;">已连接的电脑</label>
+      <button type="button" class="sm primary" id="peersSyncAllProjectsBtn" style="display:none;">把这里的项目加到全部电脑</button>
+    </div>
+    <div id="peersList" style="display:flex;flex-direction:column;gap:8px;"></div>
+  </div>
+  <details id="peerAddDetails" open>
+    <summary>+ 连接一台电脑</summary>
+    <div class="field" style="margin-top:8px;">
+      <label for="peerCodeInput">粘贴那台电脑的配对码</label>
+      <input id="peerCodeInput" placeholder="fleet-peer://..." />
+      <div class="hint">在那台电脑的控制台里点“电脑 → 生成配对码”得到。</div>
+    </div>
+    <details>
+      <summary>或手动填写地址与密钥</summary>
+      <div class="field" style="margin-top:8px;">
+        <label for="peerUrlInput">对方地址</label>
+        <input id="peerUrlInput" placeholder="例如 relay://pc-b 或 http://192.168.1.20:4310" />
+      </div>
+      <div class="field">
+        <label for="peerTokenInput">访问密钥</label>
+        <input id="peerTokenInput" type="password" placeholder="填写对方配对码里的密钥" />
+      </div>
+      <div class="field" style="margin-bottom:0;">
+        <label for="peerNameInput">名字（可不填）</label>
+        <input id="peerNameInput" placeholder="例如 pc-a / pc-b / laptop" />
+      </div>
+    </details>
+    <button type="button" class="primary" id="peerAddBtn">测试连接并添加</button>
+  </details>
+</dialog>
+
+<!-- 派任务弹窗 -->
+<dialog id="newTaskModal">
+  <div class="modal-head">
+    <strong>派任务</strong>
+    <button type="button" class="close-x" aria-label="关闭" onclick="document.getElementById('newTaskModal').close()">✕</button>
+  </div>
+  <div class="seg" id="ntWay" role="tablist" aria-label="怎么派" style="margin-bottom:12px;">
+    <button type="button" role="tab" data-way="goal">说目标，AI 帮我拆</button>
+    <button type="button" role="tab" data-way="one">自己写一条</button>
+  </div>
+  <div class="err-box" id="ntError"></div>
+  <div id="ntGoalBox"></div>
+  <div id="ntOneBox">
+  <div class="field">
+    <label for="ntTitle">做什么</label>
+    <input id="ntTitle" placeholder="例如：加一个导出表格的按钮" />
+  </div>
+  <div class="field">
+    <label for="ntNote">怎样算做好</label>
+    <textarea id="ntNote" rows="3" placeholder="例如：点了能下载，用表格软件打得开，中文不乱码"></textarea>
+  </div>
+  <div class="two-cols">
+    <div class="field">
+      <label for="ntRepo">项目</label>
+      <select id="ntRepo"></select>
+    </div>
+    <div class="field">
+      <label for="ntAssignee">谁来做</label>
+      <select id="ntAssignee"></select>
+    </div>
+  </div>
+  <div class="field detail-only">
+    <label for="ntReviewMode">验收方式</label>
+    <select id="ntReviewMode" aria-describedby="ntReviewHelp">
+      <option value="auto">边做边验（负责人初验，拿不准交总经理）</option>
+      <option value="manager">总经理直接验收</option>
+      <option value="manual">人工验收</option>
+      <option value="step">逐项验收（通过后再继续）</option>
+      <option value="concentrated">集中验收（整批后统一验收）</option>
+      <option value="batch">新建整批复核任务</option>
+    </select>
+    <div class="hint" id="ntReviewHelp" aria-live="polite"></div>
+  </div>
+  <details id="ntMore" class="detail-only" style="margin-bottom:10px;">
+    <summary>更多要求（一般不用填）</summary>
+    <div class="two-cols" style="margin-top:8px;">
+      <div class="field">
+        <label for="ntDepends">等哪几个任务做完再开始</label>
+        <input id="ntDepends" placeholder="任务号，例如：1, 2" />
+        <label class="check" style="margin-top:6px;font-weight:400;"><input type="checkbox" id="ntDependsAccepted" /> 还要等它们验收通过</label>
+      </div>
+      <div class="field">
+        <label for="ntTargetPc">只在哪台电脑上做</label>
+        <select id="ntTargetPc"></select>
+      </div>
+    </div>
+    <div class="two-cols" style="margin-top:8px;">
+      <div class="field">
+        <label for="ntModelCli">这一次换个模型（可不选）</label>
+        <select id="ntModelCli"></select>
+      </div>
+      <div class="field">
+        <label>模型和思考强度</label>
+        <div id="ntModelPick"></div>
+      </div>
+    </div>
+    <div class="field" style="margin-top:4px;">
+      <label for="ntWorkPaths">预计修改的文件或目录（逗号分隔，不重叠时可自动并行）</label>
+      <input id="ntWorkPaths" placeholder="例如 src/ui, tests/ui" />
+    </div>
+    <div class="hint" style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;">
+      <span>电脑要有：</span>
+      <label class="check"><input type="checkbox" id="ntNeedGpu" /> 显卡</label>
+      <label class="check"><input type="checkbox" id="ntNeedComfy" /> ComfyUI</label>
+      <label class="check"><input type="checkbox" id="ntNeedUnity" /> Unity</label>
+      <label class="check"><input type="checkbox" id="ntNeedRam" /> 大内存</label>
+    </div>
+    <div class="hint" style="margin-top:8px;">
+      <label class="check"><input type="checkbox" id="ntParallel" /> 可以和别的任务同时做（两个任务都勾了才会一起做；会改到同一处的别勾）</label>
+      <label class="check"><input type="checkbox" id="ntSlotHeavy" /> 很吃电脑性能（同一台电脑一次只做一个）</label>
+    </div>
+  </details>
+  <div class="modal-foot">
+    <span></span>
+    <div style="display:flex;gap:8px;">
+      <button type="button" onclick="document.getElementById('newTaskModal').close()">取消</button>
+      <button type="button" class="primary" id="ntSubmit">派出去</button>
+    </div>
+  </div>
+  </div>
+</dialog>
+
+<!-- 外部 AI 接入弹窗 -->
+<dialog id="agentModal">
+  <div class="modal-head">
+    <strong>让外部 AI 来操作</strong>
+    <button type="button" class="close-x" aria-label="关闭" onclick="document.getElementById('agentModal').close()">✕</button>
+  </div>
+  <div class="err-box" id="agError"></div>
+  <p class="hint" style="margin:0 0 10px;">接入后，这台电脑上的 AI 软件（Codex、Grok Build、Claude Code 等）可以直接看进度、派任务、验收。登录、密钥和删账号仍然只能你自己在网页里做。</p>
+  <div id="agSummary" style="margin-bottom:10px;"></div>
+  <div id="agClientPicker" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;"></div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+    <button type="button" class="primary" id="agInstallBtn">接入选中的软件</button>
+    <button type="button" id="agCopyGmPromptBtn">复制总经理开场白</button>
+  </div>
+  <details>
+    <summary>软件不在上面？手动接入</summary>
+    <div style="margin:8px 0;"><button type="button" class="sm" id="agCopySnippet">复制配置</button></div>
+    <pre id="agSnippet" style="max-height:220px;"></pre>
+  </details>
+</dialog>
+
+<!-- 命令面板 (Ctrl+K / ⌘K) -->
+<dialog id="cmdModal" class="cmd-dialog">
+  <input id="cmdInput" class="cmd-input" type="text" aria-label="搜功能、任务、项目或电脑" placeholder="搜功能、任务、项目或电脑" autocomplete="off" />
+  <div id="cmdList" class="cmd-list"></div>
+  <div class="cmd-foot"><span class="kbd">↑↓</span> 选 <span class="kbd">回车</span> 打开 <span class="kbd">Esc</span> 关闭</div>
+</dialog>
+
+<!-- 账号与额度弹窗 -->
+<dialog id="accountsModal" style="width:min(860px,95vw);">
+  <div class="modal-head">
+    <strong>账号与额度</strong>
+    <button type="button" class="close-x" aria-label="关闭" onclick="document.getElementById('accountsModal').close()">✕</button>
+  </div>
+  <div id="accountsSummaryBanner" class="banner"></div>
+  <div class="err-box" id="accountsError"></div>
+  <div id="accountsList" class="acct-pcs"></div>
+  <div id="addAccountForm" style="display:none;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:12px;">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:8px;">
+      <div class="field" style="margin:0;">
+        <label for="acctCli">哪个 AI 工具</label>
+        <select id="acctCli"></select>
+      </div>
+      <div class="field" style="margin:0;">
+        <label for="acctId">账号代号（英文或数字）</label>
+        <input id="acctId" placeholder="例如 work / alt2" />
+      </div>
+      <div class="field" style="margin:0;">
+        <label for="acctLabel">备注名称</label>
+        <input id="acctLabel" placeholder="例如 主力号 / 备用号2" />
+      </div>
+      <div class="field" style="margin:0;">
+        <label for="acctMode">登录方式</label>
+        <select id="acctMode">
+          <option value="isolated">网页或扫码登录</option>
+          <option value="apikey">填 API 密钥</option>
+        </select>
+      </div>
+      <div class="field" style="margin:0;">
+        <label for="acctPriority">优先级（越小越先用）</label>
+        <input id="acctPriority" type="number" min="0" max="999" value="10" />
+      </div>
+    </div>
+    <div id="acctEnvWrap" style="display:grid;grid-template-columns:1fr 1.6fr;gap:8px;margin-bottom:8px;">
+      <input id="acctEnvKey" placeholder="密钥的名字，如 ANTHROPIC_API_KEY（可不填）" />
+      <input id="acctEnvVal" type="password" placeholder="粘贴这个账号的密钥（可不填）" />
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:6px;">
+      <button type="button" class="sm" id="btnCancelAddAccount">取消</button>
+      <button type="button" class="sm primary" id="btnSaveAddAccount">保存账号</button>
+    </div>
+  </div>
+  <div class="modal-foot">
+    <button type="button" class="sm" id="btnToggleAddAccount" title="一个 AI 用第二个账号时才需要">给这台电脑加第二个账号</button>
+    <button type="button" class="sm" id="accountsRefreshBtn">全部刷新额度</button>
+  </div>
+</dialog>
+
+<!-- 一个账号的信息窗口 -->
+<dialog id="acctModal" style="width:min(520px,95vw);">
+  <div class="modal-head">
+    <span><strong id="acctTitle"></strong> <span class="hint" id="acctNode"></span></span>
+    <button type="button" class="close-x" aria-label="关闭" onclick="document.getElementById('acctModal').close()">✕</button>
+  </div>
+  <div class="err-box" id="acctError"></div>
+  <div id="acctBody"></div>
+</dialog>
+
+<!-- 只读审计日志弹窗 -->
+<dialog id="auditModal" style="width:min(860px,95vw);">
+  <div class="modal-head">
+    <strong>操作记录</strong>
+    <button type="button" class="close-x" aria-label="关闭" onclick="document.getElementById('auditModal').close()">✕</button>
+  </div>
+  <div class="hint" id="auditHint" style="margin-bottom:8px;"></div>
+  <div class="audit-toolbar">
+    <div class="audit-filters" id="auditFilters">
+      <button type="button" class="sm active" data-audit-cat="all">全部</button>
+      <button type="button" class="sm" data-audit-cat="intervene">接手和放开</button>
+      <button type="button" class="sm" data-audit-cat="tasks">派任务和验收</button>
+      <button type="button" class="sm" data-audit-cat="denied">出错和被拒</button>
+    </div>
+    <div style="display:flex;gap:6px;">
+      <button type="button" class="sm" id="auditCopyBtn">复制</button>
+      <button type="button" class="sm" id="auditRefreshBtn">刷新</button>
+    </div>
+  </div>
+  <div id="auditTableWrap" class="audit-wrap"><div class="hint" style="padding:14px;">加载中...</div></div>
+</dialog>
+
+<script src="/i18n-en.js"></script>
+<script src="/i18n-en-text.js"></script>
+<script src="/i18n.js"></script>
+<script src="/quota-view.js"></script>
+<script src="/plain.js"></script>
+<script src="/feedback.js"></script>
+<script src="/plugins-view.js"></script>
+<script src="/account-view.js"></script>
+<script src="/signin-view.js"></script>
+<script src="/deps-view.js"></script>
+<script src="/stats-view.js"></script>
+<script src="/memory-view.js"></script>
+<script src="/console-state.js"></script>
+<script src="/model-view.js"></script>
+<script src="/team-view.js"></script>
+<script src="/bot-view.js"></script>
+<script src="/cli-view.js"></script>
+<script src="/board-view.js"></script>
+<script src="/task-view.js"></script>
+<script src="/changes-view.js"></script>
+<script src="/goal-view.js"></script>
+<script src="/project-view.js"></script>
+<script src="/peers-view.js"></script>
+<script src="/transfer-view.js"></script>
+<script src="/audit-view.js"></script>
+<script src="/account-settings.js"></script>
+<script src="/app.js"></script>
+<script src="/fleet-sync.js"></script>
+</body>
+</html>

@@ -1,0 +1,30 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "goose",
+  "label": "goose",
+  "about": "开源的 AI 助手，用自己的密钥",
+  "untested": true,
+  "tools": {
+    "goose": {
+      "displayName": "goose",
+      "binaries": [
+        "goose"
+      ],
+      "args": [
+        "run",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "{model}",
+        "-t",
+        "{prompt}"
+      ],
+      "login": {
+        "args": null,
+        "command": "goose configure",
+        "env": [],
+        "mode": "key"
+      }
+    }
+  }
+}

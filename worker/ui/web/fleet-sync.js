@@ -1,0 +1,222 @@
+let refreshSeq = 0;
+let sseDebounceTimer = null;
+let fleetFetchInFlight = false;
+
+async function fetchFleetOverviewOnly({ fresh = false } = {}) {
+  if (fleetFetchInFlight && !fresh) return;
+  fleetFetchInFlight = true;
+  try {
+    const fleet = await fetch(`/api/fleet/overview${fresh ? '?fresh=1' : ''}`).then(r => r.json()).catch(() => null);
+    if (fleet) {
+      state.fleet = fleet;
+      if (state.activeNode === 'ALL') {
+        state.tasks = withSentTasks(fleet.tasks ?? []);
+      }
+      render();
+    }
+  } finally {
+    fleetFetchInFlight = false;
+  }
+}
+
+function scheduleRefresh(opts = {}) {
+  clearTimeout(sseDebounceTimer);
+  sseDebounceTimer = setTimeout(() => {
+    refresh(opts).catch(() => {});
+  }, 350);
+}
+
+async function fetchNodeBundle(targetNode) {
+  try {
+    const r = await fetch(apiUrl('/api/node-snapshot', targetNode));
+    if (r.ok) return await r.json();
+    if (r.status !== 404) return null;
+  } catch { /* fallback below */ }
+  const [st, tk, dc, cfg] = await Promise.all([
+    fetch(apiUrl('/api/status', targetNode)).then(r => r.json()).catch(() => null),
+    fetch(apiUrl('/api/tasks', targetNode)).then(r => r.json()).catch(() => ({ tasks: [] })),
+    fetch(apiUrl('/api/doctor', targetNode)).then(r => r.json()).catch(() => null),
+    fetch(apiUrl('/api/config', targetNode)).then(r => r.json()).catch(() => null),
+  ]);
+  return { status: st, tasks: tk?.tasks ?? [], doctor: dc, config: cfg, signin: st?.signin ?? null, accounts: st?.accounts ?? null };
+}
+
+async function refresh({ includeGithub = false, fresh = false } = {}) {
+  const seq = ++refreshSeq;
+
+  // Step 1: Fast local paint (< 50ms) — never block first render on remote peers or GitHub!
+  const localCfgPromise = fetch('/api/config').then(r => r.json()).catch(() => null);
+  const localFastPromise = (state.activeNode === 'local' || state.activeNode === 'ALL')
+    ? fetchNodeBundle('local')
+    : Promise.resolve(null);
+
+  const [localCfg, localBundle] = await Promise.all([localCfgPromise, localFastPromise]);
+  if (seq !== refreshSeq) return;
+  if (localCfg) state.localConfig = localCfg;
+  const peersCount = state.localConfig?.peers?.length ?? 0;
+  // Auto-open the interactive Setup Wizard on fresh unconfigured installs.
+  if (
+    state.localConfig &&
+    state.activeNode === 'local' &&
+    peersCount === 0 &&
+    (state.localConfig.projects?.length ?? 0) === 0 &&
+    !location.search.includes('board=1')
+  ) {
+    let seen = false;
+    try { seen = localStorage.getItem('af_guide_seen_v1') === '1'; } catch { /* ignore */ }
+    if (!seen) {
+      location.replace('/guide');
+      return;
+    }
+  }
+  if (!autoSelectedAllOnce && peersCount > 0) {
+    autoSelectedAllOnce = true;
+    state.activeNode = 'ALL';
+  }
+  if (state.activeNode !== 'local' && state.activeNode !== 'ALL') {
+    const stillExists = (state.localConfig?.peers ?? []).some(p => p.id === state.activeNode);
+    if (!stillExists) state.activeNode = peersCount > 0 ? 'ALL' : 'local';
+  }
+
+  if (localBundle && (state.activeNode === 'local' || state.activeNode === 'ALL')) {
+    if (localBundle.status) state.status = localBundle.status;
+    if (localBundle.doctor) state.doctor = localBundle.doctor;
+    if (localBundle.config) state.config = localBundle.config;
+    if (localBundle.signin !== undefined) state.signin = localBundle.signin;
+    if (localBundle.accounts !== undefined) state.accounts = localBundle.accounts;
+    if (state.activeNode === 'local' || !state.fleet) {
+      state.tasks = withSentTasks(localBundle.tasks ?? []);
+    }
+    // Paint immediately with local data!
+    render();
+  }
+
+  // Step 2: Non-blocking GitHub status (fixes ALL-view skip bug)
+  if (includeGithub) {
+    fetch('/api/github/status').then(r => r.json()).catch(() => null).then(localGh => {
+      if (!localGh) return;
+      state.localGithub = localGh;
+      if (state.activeNode === 'local' || state.activeNode === 'ALL') {
+        state.github = localGh;
+        render();
+      }
+    });
+    if (state.activeNode !== 'local' && state.activeNode !== 'ALL') {
+      fetch(apiUrl('/api/github/status')).then(r => r.json()).catch(() => null).then(gh => {
+        if (gh && seq === refreshSeq) { state.github = gh; render(); }
+      });
+    }
+  }
+
+  loadAdvice().then(watchAdvice);
+
+  // Step 3: Non-blocking fleet overview (SWR-cached on backend, 4-in-1 /api/node-snapshot)
+  if (peersCount > 0) {
+    if (fresh) {
+      await fetchFleetOverviewOnly({ fresh: true });
+    } else {
+      fetchFleetOverviewOnly({ fresh: false });
+    }
+  } else {
+    state.fleet = null;
+  }
+
+  // Step 4: When viewing a specific remote peer, fetch its 4-in-1 snapshot
+  if (state.activeNode !== 'local' && state.activeNode !== 'ALL') {
+    const remoteBundle = await fetchNodeBundle(state.activeNode);
+    if (seq !== refreshSeq) return;
+    if (remoteBundle) {
+      if (remoteBundle.status) state.status = remoteBundle.status;
+      state.tasks = withSentTasks(remoteBundle.tasks ?? []);
+      if (remoteBundle.doctor) state.doctor = remoteBundle.doctor;
+      if (remoteBundle.config) state.config = remoteBundle.config;
+      if (remoteBundle.signin !== undefined) state.signin = remoteBundle.signin;
+      if (remoteBundle.accounts !== undefined) state.accounts = remoteBundle.accounts;
+      render();
+    }
+  }
+}
+
+window.AgentFleetUI = {
+  esc,
+  showToast,
+  copyCmd,
+  refresh,
+  getDoctor: () => state.doctor,
+};
+
+refresh({ includeGithub: true }).finally(() => { showSigninPage(); FleetHelp.connect({
+  go: goTo,
+  notify: msg => showToast(msg),
+  whereAmI: () => {
+    const dlg = [...document.querySelectorAll('dialog[open]:not(#helpModal)')].pop();
+    return { node: state.activeNode === 'ALL' ? 'local' : state.activeNode, where: dlg?.querySelector('.modal-head strong')?.textContent.trim() || (signinPageOpen() ? '每日签到' : '控制台首页') };
+  },
+}); });
+setInterval(() => refresh(), 15000);
+try {
+  const es = new EventSource('/api/events');
+  es.addEventListener('update', evt => {
+    let payload = null;
+    try { payload = JSON.parse(evt?.data || 'null'); } catch { /* ignore */ }
+    if (payload?.type === 'fleet_updated') {
+      fetchFleetOverviewOnly({ fresh: false });
+      return;
+    }
+    if (payload?.type === 'signin_updated' && payload.signin) {
+      if (state.activeNode === 'local' || state.activeNode === 'ALL') {
+        state.signin = payload.signin;
+        setSigninData('local', payload.signin);
+        renderSigninPage();
+        render();
+      }
+      return;
+    }
+    if (payload?.type === 'accounts_updated' && payload.accounts) {
+      if (state.activeNode === 'local' || state.activeNode === 'ALL') {
+        state.accounts = payload.accounts;
+        if (payload.accounts?.clis) acctCache.set('local', payload.accounts);
+        if (document.getElementById('accountsModal').open) renderAccountsOverview();
+        render();
+      }
+      return;
+    }
+    if (payload?.type === 'doctor' && payload.report) {
+      if (state.activeNode === 'local' || state.activeNode === 'ALL') {
+        state.doctor = payload.report;
+        if (document.getElementById('cliModal')?.open) renderCliModalList();
+        render();
+      }
+      return;
+    }
+    if (payload?.type === 'run_progress' && payload.runId && payload.progress) {
+      const runs = state.status?.activeRuns;
+      let matchedRun = null;
+      if (Array.isArray(runs)) {
+        matchedRun = runs.find(r => r && r.runId === payload.runId) ?? null;
+        if (matchedRun) matchedRun.progress = payload.progress;
+      }
+      const drawer = document.getElementById('drawer');
+      const dRun = document.getElementById('dRun');
+      if (
+        drawer?.open
+        && drawer.dataset.repo === payload.repo
+        && Number(drawer.dataset.taskId) === Number(payload.task)
+        && dRun?.querySelector('[data-live-progress]')
+      ) {
+        const wasOpen = Boolean(dRun.querySelector('details')?.open);
+        dRun.innerHTML = renderLiveProgressHtml(matchedRun || { progress: payload.progress });
+        if (wasOpen) {
+          const det = dRun.querySelector('details');
+          if (det) det.open = true;
+        }
+      }
+      return;
+    }
+    if (payload?.type === 'auth_updated') {
+      refresh({ includeGithub: true });
+      return;
+    }
+    scheduleRefresh();
+  });
+} catch {}

@@ -1,0 +1,45 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "qoder",
+  "label": "Qoder",
+  "about": "阿里的写代码 AI",
+  "untested": true,
+  "install": {
+    "npm": "@qoder-ai/qodercli",
+    "bin": [
+      "qodercli"
+    ],
+    "sizeMb": 93,
+    "by": "Qoder 官方 npm 包"
+  },
+  "tools": {
+    "qoder": {
+      "displayName": "Qoder",
+      "binaries": [
+        "qodercli"
+      ],
+      "args": [
+        "--print",
+        "--output-format",
+        "stream-json",
+        "--permission-mode",
+        "accept_edits",
+        "--cwd",
+        "{workdir}",
+        "--model",
+        "{model}",
+        "--reasoning-effort",
+        "{effort}",
+        "{prompt}"
+      ],
+      "login": {
+        "args": [],
+        "command": "qodercli",
+        "env": [
+          "QODER_PERSONAL_ACCESS_TOKEN"
+        ],
+        "mode": "url"
+      }
+    }
+  }
+}

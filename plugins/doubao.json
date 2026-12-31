@@ -1,0 +1,53 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "doubao",
+  "label": "豆包",
+  "about": "字节的 AI 助手，命令行能写代码、能出图",
+  "apps": [
+    "豆包",
+    "豆包工作",
+    "Doubao",
+    "DoubaoWork"
+  ],
+  "install": {
+    "npm": "@bytedance/doubao-cli",
+    "bin": [
+      "doubao"
+    ],
+    "sizeMb": 240,
+    "by": "字节官方 npm 包"
+  },
+  "tools": {
+    "doubao": {
+      "login": {
+        "args": [
+          "login",
+          "--qr=png"
+        ],
+        "command": "doubao login",
+        "env": [],
+        "mode": "qr"
+      },
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "models": {
+        "args": [
+          "model",
+          "list",
+          "--json"
+        ],
+        "list": "result.models",
+        "id": "id",
+        "name": "name",
+        "isDefault": "is_default",
+        "efforts": "efforts",
+        "effort": "default_effort"
+      }
+    }
+  }
+}

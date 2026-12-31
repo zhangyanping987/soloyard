@@ -1,0 +1,52 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "codex",
+  "label": "Codex",
+  "about": "OpenAI 的写代码 AI",
+  "apps": [
+    "Codex"
+  ],
+  "install": {
+    "npm": "@openai/codex",
+    "bin": [
+      "codex"
+    ],
+    "sizeMb": 440,
+    "by": "OpenAI 官方 npm 包"
+  },
+  "tools": {
+    "codex": {
+      "login": {
+        "args": [
+          "login"
+        ],
+        "command": "codex login",
+        "env": [
+          "OPENAI_API_KEY"
+        ],
+        "mode": "url"
+      },
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "models": {
+        "args": [
+          "debug",
+          "models"
+        ],
+        "list": "models",
+        "id": "slug",
+        "name": "display_name",
+        "efforts": "supported_reasoning_levels.effort",
+        "effort": "default_reasoning_level",
+        "context": "context_window",
+        "only": {
+          "visibility": "list"
+        }
+      }
+    }
+  }
+}

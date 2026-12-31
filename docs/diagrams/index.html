@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Soloyard 图解 · 派活、认领与验收</title>
+<style>
+:root{
+  color-scheme:light dark;
+  --background:Canvas;
+  --foreground:CanvasText;
+  --muted-foreground:color-mix(in srgb,var(--foreground) 70%,var(--background));
+  --rule-color:color-mix(in srgb,var(--foreground) 16%,var(--background));
+  --viz-series-1:light-dark(rgb(51 156 255),rgb(131 195 255));
+  --viz-series-2:light-dark(rgb(243 136 59),rgb(245 154 86));
+  --viz-series-3:light-dark(rgb(93 201 119),rgb(116 213 139));
+  --viz-series-4:light-dark(rgb(235 119 177),rgb(240 143 192));
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--background);color:var(--foreground);font:16px/1.55 system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
+main{max-width:840px;margin:auto;padding:0 clamp(16px,4vw,32px)}
+header,section{padding:26px 0}
+header,section:not(:last-child){border-bottom:1px solid var(--rule-color)}
+h1,h2,p{margin:0}
+h1{font-size:1.55rem}
+h2{display:flex;align-items:baseline;justify-content:space-between;gap:12px;font-size:1.25rem;line-height:1.4;margin-bottom:21px}
+h2 small{font-size:.8rem;font-weight:500;letter-spacing:.05em;white-space:nowrap;color:var(--muted-foreground)}
+p{margin-top:8px;color:var(--muted-foreground)}
+.text-muted{color:var(--muted-foreground)}
+.text-small{font-size:.875rem}
+.viz-controls,.form-check{display:flex;align-items:center;flex-wrap:wrap;gap:20px}
+.form-check{gap:7px;min-height:44px;cursor:pointer}
+.form-check-input{appearance:none;margin:0;width:36px;height:21px;padding:3px;background:color-mix(in srgb,var(--foreground) 22%,var(--background));border-radius:20px;cursor:inherit}
+.form-check-input::before{content:"";display:block;width:15px;height:15px;background:var(--background);border-radius:50%}
+.form-check-input:checked{background:var(--viz-series-1)}
+.form-check-input:checked::before{transform:translateX(15px)}
+@media(max-width:430px){body{font-size:14px}h2{font-size:1.08rem}.text-small{font-size:13px}h2 small{font-size:11px}}
+@media print{section{break-inside:avoid}:root{color-scheme:light}*{print-color-adjust:exact}}
+
+#af-overview{--ink:color-mix(in srgb,var(--foreground) 53%,var(--background));--rule:color-mix(in srgb,var(--foreground) 21%,var(--background));--side:color-mix(in srgb,var(--foreground) 7%,var(--background));--a:var(--viz-series-1);--b:var(--viz-series-2);--paper:var(--background);display:grid;grid-template-columns:1fr 12% 1fr 12% 1fr;align-items:center;padding:6px 0 4px}
+#af-overview .station{display:grid;grid-template-rows:138px auto;align-items:center;text-align:center;align-self:start;gap:10px}
+#af-overview .art{width:100%;max-width:188px;justify-self:center;fill:var(--paper);stroke:var(--ink);stroke-linejoin:round;stroke-linecap:round}
+#af-overview .art *{vector-effect:non-scaling-stroke}
+#af-overview .layer{fill:var(--side)}
+#af-overview .minor{stroke:var(--rule);fill:none}
+#af-overview .cap{display:grid;gap:3px;line-height:1.5}
+#af-overview strong{font-weight:500}
+#af-overview .wire{display:grid;justify-items:center;align-content:center;align-self:start;height:138px;color:var(--ink);gap:6px}
+#af-overview .wire svg{width:100%;overflow:visible}
+#af-overview .wire span{color:var(--foreground)}
+@media(min-width:606px){#af-overview .wire:nth-child(3){padding-bottom:26px;box-sizing:border-box}}
+#af-overview .vert{display:none}
+@media(max-width:605px){
+#af-overview{grid-template-columns:1fr;padding:2px 0}
+#af-overview .station{grid-template-rows:auto;grid-template-columns:42% 1fr;text-align:left;gap:16px}
+#af-overview .art{max-width:140px}
+#af-overview .wire{width:42%;height:41px;position:relative;align-content:center}
+#af-overview .wire span{position:absolute;left:calc(50% + 14px);top:10px;white-space:nowrap}
+#af-overview .vert{display:block}
+#af-overview .horiz{display:none}
+}
+
+#af-claim{--go:var(--viz-series-2);--dim:color-mix(in srgb,var(--foreground) 46%,var(--background));--pale:color-mix(in srgb,var(--foreground) 7%,var(--background));--paper:var(--background);--flow:var(--go);padding-block:4px}
+#af-claim .task{display:flex;align-items:center;gap:12px;padding-right:65px;margin-bottom:12px}
+#af-claim strong{font-weight:500}
+#af-claim .grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));text-align:center}
+#af-claim .pc{--trace:var(--dim);display:grid;justify-items:center;align-content:start;line-height:1.55;gap:3px}
+#af-claim .pc[data-ready="yes"]{--trace:var(--go)}
+#af-claim .pc svg{width:90%;max-width:130px;stroke:var(--dim);fill:var(--paper);stroke-linejoin:round;stroke-linecap:round}
+#af-claim .pc svg *{vector-effect:non-scaling-stroke}
+#af-claim .flag{display:flex;align-items:center;justify-content:center;gap:5px;min-height:26px}
+#af-claim .pc[data-ready="yes"] .flag{font-weight:500}
+#af-claim .flag::before{content:"";display:block;flex:none;width:8px;height:2px;background:var(--trace)}
+#af-claim .pc[data-ready="yes"] .flag::before{height:8px;border-radius:50%}
+#af-claim .routes{display:block;width:100%;height:47px;overflow:visible}
+#af-claim .result{display:grid;justify-items:center;gap:5px;line-height:1.55;text-align:center}
+#af-claim .result strong{background:color-mix(in srgb,var(--flow) 12%,var(--background));padding:6px 16px;border-radius:8px}
+#af-claim .viz-controls{margin:4px 0 10px}
+#af-claim .schemes{display:block;width:100%;height:0}
+@media(max-width:395px){#af-claim .task{padding-right:28px}#af-claim .pc .flag{font-size:var(--font-size-sm,12px)}}
+
+#af-delivery{--mgr:var(--viz-series-1);--job:var(--viz-series-2);--edge:color-mix(in srgb,var(--foreground) 58%,var(--background));--warn:var(--viz-series-4);--good:var(--viz-series-3);--radius:21px;--gap:13px;display:grid;grid-template-columns:minmax(0,1.18fr) minmax(40px,10%) minmax(0,1fr);row-gap:30px;align-items:center;padding:6px 0}
+#af-delivery .step{display:grid;grid-template-columns:calc(2 * var(--radius)) 1fr;align-items:center;gap:var(--gap);position:relative;min-height:56px;align-self:stretch}
+#af-delivery .seal{height:calc(2 * var(--radius));width:calc(2 * var(--radius));display:grid;place-items:center;color:color-mix(in srgb,var(--c) 76%,var(--foreground));background:color-mix(in srgb,var(--c) 12%,var(--background));border-radius:50%}
+#af-delivery .seal svg{width:63%;height:63%;stroke:currentColor;stroke-width:1.65;stroke-linejoin:round;stroke-linecap:round;fill:none}
+#af-delivery .words{display:grid;gap:3px;line-height:1.55}
+#af-delivery strong{font-weight:500}
+#af-delivery .step:not(.last):before{content:"";position:absolute;left:var(--radius);top:calc(50% + var(--radius) + 6px);height:calc(50% - var(--radius) + 9px);border-left:1.5px solid var(--edge)}
+#af-delivery .step:not(.first):after{content:"";position:absolute;left:var(--radius);bottom:calc(50% + var(--radius) + 6px);height:calc(50% - var(--radius) + 10px);border-left:1.5px solid var(--edge)}
+#af-delivery .step:not(.first) .seal:before{content:"";position:absolute;left:calc(var(--radius) - 3.5px);top:calc(50% - var(--radius) - 14px);width:8px;height:8px;transform:rotate(45deg);border-right:1.5px solid var(--edge);border-bottom:1.5px solid var(--edge)}
+#af-delivery .branch{margin:0 11px 0 3px;position:relative;border-top:1.5px dashed var(--edge)}
+#af-delivery .branch:after{content:"";position:absolute;right:0;top:-5px;width:8px;height:8px;border-top:1.5px solid var(--edge);border-right:1.5px solid var(--edge);transform:rotate(45deg)}
+#af-delivery .aside{display:grid;gap:3px;line-height:1.55;padding:3px 0 3px 12px;border-left:2.5px solid var(--c)}
+#af-delivery .notes{display:grid;gap:15px}
+#af-delivery .route{color:var(--edge);margin:0 3px}
+#af-delivery .full{grid-column:1/-1}
+@media(max-width:510px){
+#af-delivery{--radius:15px;--gap:7px;grid-template-columns:minmax(0,1.22fr) 30px minmax(0,1fr);row-gap:22px}
+#af-delivery .aside{padding-left:7px}
+#af-delivery .branch{margin-right:8px}
+#af-delivery .notes{gap:12px}
+}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Soloyard 图解</h1><p>以制作首页封面为例，看看任务怎样从看板走到验收。切换第二张图里的电脑忙闲状态，可以模拟认领过程。示例不会连接实际设备。</p></header>
+<section id="overview">
+<h2>从派活到交付，谁负责什么？<small>Soloyard · 01</small></h2>
+<div id="af-overview" role="img" aria-label="你可以在外部 AI 会话中请总经理或项目负责人派活，也可以直接从主控机网页派活。任务写入 GitHub 的 plan.md，各电脑读取同一份表，认领任务并推回成果。">
+
+<div class="station">
+<svg class="art" viewBox="0 0 190 144" aria-hidden="true">
+<g transform="matrix(1 .23 -.48 .69 67 3)">
+<path class="layer" d="M0 92h116l2 4H2ZM116 0l2 4v92l-2-4Z"/>
+<rect width="116" height="92" rx="4"/>
+<path class="layer" d="M0 16h116M22 16v76"/>
+<path stroke="var(--a)" stroke-width="2.6" d="M7 8h2m5 0h2m5 0h2"/>
+<path class="minor" d="M6 26h10M6 34h10M6 42h7"/>
+<circle cx="37" cy="32" r="6" fill="var(--a)" stroke="none"/>
+<path d="M50 29h49M50 36h33M50 57h43M50 64h51M50 71h25"/>
+<path fill="var(--a)" stroke="none" d="m37 51 2 6 6 2-6 2-2 6-2-6-6-2 6-2Z"/>
+</g>
+<g transform="matrix(1 .23 -.48 .69 38 58)">
+<path class="layer" d="M0 78h113l2 4H2ZM113 0l2 4v78l-2-4Z"/>
+<rect width="113" height="78" rx="4"/>
+<path d="M0 15h113M7 7h29"/>
+<path class="minor" d="M30 21v51M56 21v51M82 21v51"/>
+<path stroke="none" fill="var(--side)" d="M7 23h19v19H7zM7 47h19v13H7zM34 23h18v29H34zM86 23h19v16H86z"/>
+<path d="M10 29h12M10 35h7M10 53h11M37 30h11M37 36h7M90 29h11"/>
+<rect x="60" y="23" width="18" height="23" rx="2" fill="color-mix(in srgb,var(--a) 16%,var(--paper))" stroke="var(--a)"/>
+<path stroke="var(--a)" stroke-width="1.6" fill="none" d="m64 34 4 4 7-9"/>
+</g>
+</svg>
+<div class="cap"><strong>你在主控机派活</strong><span class="text-small">找总经理或项目负责人</span><span class="text-small text-muted">AI 对话经 MCP 接入<br>也可直接用网页看板</span></div>
+</div>
+<div class="wire text-small"><span>写任务</span>
+<svg height="14" fill="none" stroke="currentColor" stroke-width="1.5" class="horiz"><path d="M0 7H1"/><line y1="7" y2="7" x2="100%"/><svg x="100%"><path transform="translate(-1 0)" d="M-7 2 0 7-7 12"/></svg></svg>
+<svg class="vert" height="32" fill="none" stroke="currentColor" stroke-width="1.5"><svg x="50%"><path d="M0 0v31m-5-8 5 8 5-8"/></svg></svg>
+</div>
+<div class="station">
+<svg class="art" viewBox="0 0 190 144" aria-hidden="true">
+<g transform="matrix(1 .25 -.55 .68 74 10)">
+<path class="layer" d="M0 27h112v116H0Z"/>
+<path d="M0 18h112v116H0Z"/>
+<path class="layer" d="M0 116h112l2 4H2ZM112 19l2 4v97l-2-4Z"/>
+<path d="M0 0h93l19 19v97H0Z"/>
+<path class="layer" d="M93 0v19h19Z"/>
+<path stroke="var(--a)" stroke-width="3.5" d="M12 16h45"/>
+<path class="minor" d="M11 30h90v72H11ZM11 48h90M11 66h90M11 84h90M31 30v72M78 30v72"/>
+<path fill="color-mix(in srgb,var(--b) 17%,var(--paper))" stroke="var(--b)" d="M11 48h90v18H11Z"/>
+<path d="M37 39h28M37 57h34M37 75h27M37 93h31M84 39h10M84 75h10M84 93h10"/>
+<path fill="none" stroke="var(--a)" stroke-width="1.7" d="m16 38 4 4 6-8"/>
+<circle cx="21" cy="57" r="4" stroke="none" fill="var(--b)"/>
+<path d="M18 72h6v6h-6ZM18 90h6v6h-6Z"/>
+</g></svg>
+<div class="cap"><strong>GitHub 项目仓库</strong><span class="text-small">共用一份 plan.md</span><span class="text-small text-muted">记录任务和验收结果<br>Git 另记谁已认领</span></div>
+</div>
+<div class="wire text-small"><span>读任务</span>
+<svg height="14" fill="none" stroke="currentColor" stroke-width="1.5" class="horiz"><line y1="7" y2="7" x2="100%"/><path d="M8 2 1 7l7 5"/><svg x="100%"><path d="M-8 2-1 7l-7 5"/></svg></svg>
+<svg class="vert" height="32" fill="none" stroke="currentColor" stroke-width="1.5"><svg x="50%"><path d="M-5 8 0 1l5 7M0 1v30m-5-8 5 8 5-8"/></svg></svg>
+<span class="horiz">交成果</span></div>
+<div class="station">
+<svg class="art" viewBox="0 0 190 144" aria-hidden="true">
+<defs>
+<g id="af-machine">
+<path class="layer" d="m6 65 40 10 12-10 16 4-16 18-63-15Z"/>
+<path d="m32 53-3 14 24 6 3-14Z"/>
+<path class="layer" d="M0 0l4-2 91 23v57l-4 2Z"/>
+<g transform="matrix(1 .25 0 1 0 0)">
+<rect width="91" height="57" rx="3"/>
+<path d="M0 11h91"/>
+<path stroke="var(--b)" stroke-width="2.8" d="M6 6h1m5 0h1m5 0h1"/>
+<path d="m9 21 5 5-5 5m11-1h10" stroke="var(--b)" stroke-width="1.7" fill="none"/>
+<path d="M10 39h51M10 46h32" class="minor"/>
+<path d="M64 35v-6m7 6V18m7 17V24" stroke="var(--b)" stroke-width="3.5"/>
+</g></g>
+</defs>
+<use href="#af-machine" transform="translate(93 6) scale(.94)"/>
+<use href="#af-machine" transform="translate(12 46) scale(1.06)"/>
+</svg>
+<div class="cap"><strong>各台电脑执行</strong><span class="text-small">按岗位调用本机 AI</span><span class="text-small text-muted">开发、美术、测试等<br>成果推回任务分支</span></div>
+</div>
+</div>
+</section>
+<section id="claim">
+<h2>多台电脑如何认领同一项任务？<small>Soloyard · 02</small></h2>
+<div id="af-claim">
+
+<svg class="schemes" aria-hidden="true">
+<defs>
+<g id="af-monitor">
+<path fill="var(--pale)" d="m52 60 24 6 14-9 7 4-20 14-39-10Z"/>
+<path d="m59 48-3 14 21 5 1-16Z"/>
+<path fill="var(--pale)" d="M19 4 23 2l91 19v51l-4 2Z"/>
+<g transform="matrix(1 .21 0 1 19 4)">
+<rect width="91" height="51" rx="3"/>
+<path d="M0 10h91M6 5h18"/>
+<path fill="var(--pale)" stroke="none" d="M7 16h35v27H7Z"/>
+<path d="m13 22 6 6-6 6m10 0h9" stroke="var(--trace)" stroke-width="2" fill="none"/>
+<path stroke="var(--trace)" stroke-width="3.2" d="M51 37h5m7 0h5m7 0h5"/>
+</g>
+</g>
+<g id="af-gpu">
+<path d="M0 0h62v28H0Z" fill="var(--pale)"/>
+<circle cx="16" cy="14" r="10" />
+<circle cx="16" cy="14" r="3" fill="var(--trace)" stroke="none"/>
+<path d="m16 5 1 5m-10 4 5-1m4 10-1-5m10-4-5 1M34 8h20m-20 6h13m-13 6h20" stroke="var(--trace)" stroke-width="1.5"/>
+<path d="M7 28v4h19v-4m3 0v4h14v-4" fill="var(--pale)"/>
+</g>
+</defs></svg>
+<div class="task">
+<svg width="38" height="41" style="flex:none" viewBox="0 0 38 41" fill="none" stroke="var(--viz-series-1)" stroke-linejoin="round" aria-hidden="true">
+<path d="M6 3h20l7 7v27H6zM26 3v8h7M11 30l6-8 4 5 3-3 5 6Z" stroke-width="1.5"/><circle cx="15" cy="15" r="2.5"/>
+</svg>
+<div><strong>示例任务 · 给首页画一张封面</strong><div class="text-small text-muted">美术岗均可用 · 需 GPU 和一个重任务名额</div></div>
+</div>
+<div class="viz-controls" role="group" aria-label="模拟重任务占用">
+<label class="form-check form-switch"><input id="af-b" class="form-check-input" type="checkbox"><span class="form-check-label">B 正忙</span></label>
+<label class="form-check form-switch"><input id="af-c" class="form-check-input" type="checkbox" checked><span class="form-check-label">C 正忙</span></label>
+</div>
+<div class="grid">
+<div class="pc">
+<svg viewBox="0 0 130 94" aria-hidden="true"><use href="#af-monitor"/><path d="m7 57 55 12-9 10L0 67Z" fill="var(--pale)"/><path d="m11 62 37 8"/></svg>
+<strong>电脑 A</strong><span class="text-small text-muted">无 GPU</span><span class="flag">不符合要求</span>
+</div>
+<div class="pc" data-ready="yes">
+<svg viewBox="0 0 130 94" aria-hidden="true"><use href="#af-monitor"/><use href="#af-gpu" transform="matrix(.95 .21 0 .91 6 47)"/></svg>
+<strong>电脑 B</strong><span class="text-small text-muted">有 GPU</span><span class="flag">可认领</span>
+</div>
+<div class="pc" data-ready="no">
+<svg viewBox="0 0 130 94" aria-hidden="true"><use href="#af-monitor"/><use href="#af-gpu" transform="matrix(.95 .21 0 .91 6 47)"/></svg>
+<strong>电脑 C</strong><span class="text-small text-muted">有 GPU</span><span class="flag">名额已满</span>
+</div>
+</div>
+<svg class="routes" aria-hidden="true" fill="none" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">
+<path stroke="var(--dim)" stroke-dasharray="3 4"/><path/><path/>
+<path stroke="var(--flow)"/>
+</svg>
+<div class="result" aria-live="polite"><strong></strong><span class="text-small"></span></div>
+<script>
+(()=>{
+const root=document.getElementById('af-claim')
+const inputs=[...root.querySelectorAll('input')]
+const pcs=root.querySelectorAll('.pc')
+const paths=root.querySelectorAll('.routes path')
+const svg=root.querySelector('.routes')
+function update(){
+ const flags=inputs.map(el=>!el.checked)
+ const options=flags.map((x,i)=>x?'BC'[i]:'').join('')
+ const w=svg.clientWidth||320, mid=w/2
+ svg.setAttribute('viewBox',[0,0,w,47].join(' '))
+ const ready=[false,...flags]
+ ready.forEach((ok,i)=>{
+  const x=w*(1+2*i)/6
+  if(i){
+   pcs[i].dataset.ready=ok?'yes':'no'
+   pcs[i].querySelector('.flag').textContent=ok?'可认领':'名额已满'
+  }
+  paths[i].setAttribute('stroke',ok?'var(--go)':'var(--dim)')
+  paths[i].setAttribute('stroke-dasharray',ok?'none':'3 4')
+  paths[i].setAttribute('d',ok?'M'+x+' 4 V13 Q'+x+' 22 '+(x+Math.sign(mid-x)*9)+' 22 H'+mid:'M'+x+' 4v10m-4 0h8')
+ })
+ root.style.setProperty('--flow',options?'var(--go)':'var(--dim)')
+ paths[3].setAttribute('d',options?'M'+mid+' 22v20m-5-7 5 7 5-7':'')
+ root.querySelector('.result strong').textContent=options.length===2?'B、C 竞争同一个认领记录':options?'电脑 '+options+' 可接单':'待做 · 暂无电脑可接'
+ root.querySelector('.result span').textContent=options.length===2?'先成功写入 Git 的那台开工，另一台退出本次认领。':options?'认领成功后，'+options+' 在自己的工作目录里调用 AI 作图。':'等 B 或 C 腾出名额，下一轮再检查。'
+}
+inputs.forEach(el=>el.addEventListener('change',update))
+update()
+new ResizeObserver(update).observe(svg)
+})()
+</script>
+</div>
+</section>
+<section id="delivery">
+<h2>交付后，怎样才算完成？<small>Soloyard · 03</small></h2>
+<div id="af-delivery" role="img" aria-label="AI 推送任务分支后，GitHub Actions 检查认领和文件范围等，违规会卡住。通过并合入 dev 后进入待验收。负责人可验收通过、打回重做或交总经理判断。需要用户定的事交给你。">
+
+<div class="step first full" style="--c:var(--job)">
+<div class="seal"><svg viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 8v8m12-8c0 6-12 2-12 8"/></svg></div>
+<div class="words"><strong>正在做 · AI 提交成果</strong><span class="text-small text-muted">把封面和交付记录推到任务分支</span></div>
+</div>
+<div class="step" style="--c:var(--job)">
+<div class="seal"><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3zM3 9h18m-14 5 3 3 6-5"/></svg></div>
+<div class="words"><strong>GitHub 自动检查</strong><span class="text-small text-muted">核对认领记录、改动范围和测试结果</span></div>
+</div>
+<div class="branch"></div>
+<div class="aside" style="--c:var(--warn)"><strong>卡住</strong><span class="text-small text-muted">例如改了受保护文件，暂不合并</span></div>
+<div class="step full" style="--c:var(--job)">
+<div class="seal"><svg viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.4"/><circle cx="6" cy="19" r="2.4"/><circle cx="18" cy="18" r="2.4"/><path d="M6 8v8M6 8c0 6 12 1 12 7"/></svg></div>
+<div class="words"><strong>通过检查，合入 dev</strong><span class="text-small text-muted">开发分支已有新封面，看板显示「待验收」</span></div>
+</div>
+<div class="step" style="--c:var(--mgr)">
+<div class="seal"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10l2 2 4-4"/></svg></div>
+<div class="words"><strong>项目负责人验收</strong><span class="text-small text-muted">对照要求检查文件，写下核对过的证据</span></div>
+</div>
+<div class="branch"></div>
+<div class="notes">
+<div class="aside" style="--c:var(--warn)"><strong>打回 <span class="route">↩</span> 待做</strong><span class="text-small text-muted">写明原因，重新派活</span></div>
+<div class="aside" style="--c:var(--mgr)"><strong>拿不准 <span class="route">→</span> 总经理</strong><span class="text-small text-muted">仍有疑问或涉及审美，由你拍板</span></div>
+</div>
+<div class="step full last" style="--c:var(--good)">
+<div class="seal"><svg viewBox="0 0 24 24"><path d="m4 12 5 5L20 6" style="stroke-width:2.4"/></svg></div>
+<div class="words"><strong>验收通过 · 已完成</strong><span class="text-small text-muted">把验收结论写回 plan.md</span></div>
+</div>
+</div>
+</section>
+</main>
+</body>
+</html>

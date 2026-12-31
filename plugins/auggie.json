@@ -1,0 +1,44 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "auggie",
+  "label": "Auggie",
+  "about": "Augment 的写代码 AI",
+  "untested": true,
+  "install": {
+    "npm": "@augmentcode/auggie",
+    "bin": [
+      "auggie"
+    ],
+    "sizeMb": 18,
+    "by": "Augment 官方 npm 包"
+  },
+  "tools": {
+    "auggie": {
+      "displayName": "Auggie",
+      "binaries": [
+        "auggie"
+      ],
+      "args": [
+        "--print",
+        "--workspace-root",
+        "{workdir}",
+        "--model",
+        "{model}",
+        "--thinking",
+        "{effort}",
+        "{prompt}"
+      ],
+      "login": {
+        "args": [
+          "auth",
+          "login"
+        ],
+        "command": "auggie auth login",
+        "env": [
+          "AUGMENT_SESSION_AUTH"
+        ],
+        "mode": "url"
+      }
+    }
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "targetBranch": "dev",
+  "requireActiveClaim": true,
+  "requireEnvelopeSignature": true,
+  "requireRolePolicy": true,
+  "verifyMode": "ci_full",
+  "requireTests": true,
+  "testCommand": ["npm", "test"],
+  "allowedRoles": [
+    "dev-1",
+    "frontend-1",
+    "qa-1",
+    "art-1",
+    "researcher-1",
+    "lead"
+  ],
+  "protectedPaths": [
+    ".github/**",
+    ".agent-fleet/**",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "docs/lead.md",
+    "docs/tasks/**",
+    "plan.md"
+  ],
+  "forbidTestDeletion": true,
+  "testPathPatterns": ["tests/**", "test/**", "**/*.test.*", "**/*.spec.*"],
+  "maxFilesChanged": 40,
+  "maxDiffBytes": 262144,
+  "lfs": {
+    "skipSmudge": true
+  },
+  "roles": {
+    "dev": {
+      "allowedPaths": ["src/**", "lib/**", "worker/**", "bin/**", "tests/**"]
+    },
+    "frontend": {
+      "allowedPaths": ["web/**", "ui/**", "src/**", "worker/ui/web/**", "tests/**"]
+    },
+    "qa": {
+      "allowedPaths": ["tests/**", "test/**", "docs/**"]
+    },
+    "art": {
+      "allowedPaths": ["art/samples/**"],
+      "addOnly": true,
+      "allowedExtensions": [".png", ".mp4"],
+      "allowedExactNames": ["说明.md", "README.md"],
+      "forbiddenExtensions": [".safetensors", ".ckpt", ".pt", ".pth", ".webp", ".bin"]
+    },
+    "research": {
+      "allowedPaths": ["results/**", "docs/**"]
+    },
+    "lead": {
+      "allowedPaths": ["docs/**"]
+    }
+  }
+}

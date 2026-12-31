@@ -1,0 +1,29 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "opencode",
+  "label": "opencode",
+  "about": "开源的写代码 AI，用自己的密钥",
+  "tools": {
+    "opencode": {
+      "login": {
+        "args": [
+          "auth",
+          "login"
+        ],
+        "command": "opencode auth login",
+        "env": [
+          "OPENAI_API_KEY",
+          "ANTHROPIC_API_KEY",
+          "OPENROUTER_API_KEY"
+        ],
+        "mode": "url"
+      },
+      "models": {
+        "args": [
+          "models"
+        ],
+        "line": "^(?<id>[\\w.-]+/[\\w./:-]+)$"
+      }
+    }
+  }
+}

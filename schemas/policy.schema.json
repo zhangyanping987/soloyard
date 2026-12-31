@@ -1,0 +1,72 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://example.invalid/agent-fleet/schemas/policy.schema.json",
+  "title": "Soloyard Repository Merge Policy",
+  "type": "object",
+  "required": ["schemaVersion"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "targetBranch": { "type": "string", "default": "dev" },
+    "requireActiveClaim": { "type": "boolean", "default": true },
+    "requireEnvelopeSignature": { "type": "boolean", "default": false },
+    "allowedRoles": { "type": "array", "items": { "type": "string" } },
+    "mergeBy": {
+      "type": "string",
+      "enum": ["computer", "github"],
+      "default": "github",
+      "description": "Who tests and merges finished work: one of your computers (free, it has to be on) or GitHub Actions (uses minutes in private repositories)."
+    },
+    "mergeComputer": { "type": "string", "description": "Name of the computer that merges; with mergeBy github it steps in when GitHub does not start." },
+    "verifyMode": {
+      "type": "string",
+      "enum": ["ci_full", "ci_lint_plus_local_attest"],
+      "default": "ci_full"
+    },
+    "testCommand": { "type": "array", "items": { "type": "string" } },
+    "protectedPaths": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [
+        ".github/**",
+        ".agent-fleet/**",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "docs/lead.md",
+        "docs/tasks/**",
+        "plan.md"
+      ]
+    },
+    "forbidTestDeletion": { "type": "boolean", "default": true },
+    "testPathPatterns": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": ["tests/**", "test/**", "**/*.test.*", "**/*.spec.*"]
+    },
+    "maxFilesChanged": { "type": "integer", "minimum": 1, "default": 60 },
+    "maxDiffBytes": { "type": "integer", "minimum": 1024, "default": 524288 },
+    "lfs": {
+      "type": "object",
+      "properties": {
+        "skipSmudge": { "type": "boolean", "default": true },
+        "include": {
+          "type": "object",
+          "description": "Large files to fetch before a role starts, by role id, e.g. { \"dev-1\": [\"UnityProject/**\"] }. Other roles only get the pointer files.",
+          "additionalProperties": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "roles": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "allowedPaths": { "type": "array", "items": { "type": "string" } },
+          "addOnly": { "type": "boolean", "default": false },
+          "allowedExtensions": { "type": "array", "items": { "type": "string" } },
+          "forbiddenExtensions": { "type": "array", "items": { "type": "string" } },
+          "allowedExactNames": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  }
+}

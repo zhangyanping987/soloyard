@@ -1,0 +1,170 @@
+import path from 'node:path';
+import { REVIEW_MODES, isGmRole } from '../lib/ai-review.mjs';
+import { explainGitError } from '../lib/git-engine.mjs';
+import { taskChanges } from '../lib/task-changes.mjs';
+import { matchesRole } from '../sources/markdown-plan.mjs';
+import { listFleetProjects, nudgePeers } from './peers-routes.mjs';
+
+export async function handleTaskRoutes(req, res, url, route, { runner, dataDir, isWorkerNode, dispatchTaskFn, reviewTaskFn, sendJson, readJsonBody }) {
+  const reply = (status, data) => { sendJson(res, status, data); return true; };
+  if (route === '/api/tasks/review' && req.method === 'POST') {
+    if (isWorkerNode) {
+      return reply(403, { error: '这台是干活的电脑，请到主电脑上验收或打回' });
+    }
+    const body = await readJsonBody(req);
+    const repo = String(body?.repo ?? '').trim();
+    const id = Number(body?.task);
+    const reviewer = String(body?.reviewer ?? body?.dispatchedBy ?? '').trim();
+    if (!repo || !Number.isInteger(id) || id <= 0) return reply(400, { error: '缺少仓库或任务号' });
+    if (/^lead:/i.test(reviewer) && reviewer.slice(5).trim().toLowerCase() !== repo.toLowerCase()) {
+      return reply(403, { error: '项目负责人只能验收自己仓库的任务' });
+    }
+    const proj = (runner?.config?.projects ?? []).find(p => p.repo === repo);
+    try {
+      const out = await reviewTaskFn({
+        repo,
+        url: proj?.url ?? null,
+        branch: String(body?.branch ?? proj?.branch ?? 'dev').trim() || 'dev',
+        id,
+        verdict: body?.verdict,
+        note: [
+          Array.isArray(body?.selected) && body.selected.length ? `选用 ${body.selected.map(String).join('、')}` : '',
+          String(body?.note ?? '').trim(),
+        ].filter(Boolean).join('；'),
+        reviewer: reviewer || '用户',
+        sshKeyPath: proj?.sshKeyPath ?? null,
+      });
+      runner?._writeAudit?.({
+        event: 'task_review',
+        source: String(req.headers['x-af-source'] || 'ui'),
+        repo, task: id, title: out.title, verdict: out.verdict, reviewer: reviewer || '用户', ...(out.wasBlocked ? { wasBlocked: true } : {}),
+      });
+      if (proj && runner?.evaluateRepo) runner.evaluateRepo(repo).catch(() => {});
+      nudgePeers(runner, repo).catch(() => {});
+      return reply(200, out);
+    } catch (err) {
+      return reply(400, { error: err?.message ?? '验收失败' });
+    }
+  }
+
+  if (route === '/api/tasks/changes' && req.method === 'GET') {
+    const proj = (runner?.config?.projects ?? []).find(p => p.repo === url.searchParams.get('repo'));
+    const id = Number(url.searchParams.get('task'));
+    if (!proj || !Number.isInteger(id) || id <= 0) return reply(404, { error: '这台电脑没接这个项目' });
+    const mirror = path.join(runner.mirrorsDir, `${proj.repo.replace(/[^a-zA-Z0-9._-]/g, '_')}.git`);
+    try {
+      return reply(200, await taskChanges(mirror, { id, branch: proj.branch ?? 'dev', sshKeyPath: proj.sshKeyPath ?? null }));
+    } catch (err) {
+      return reply(400, { error: explainGitError(err, { repo: proj.repo, branch: proj.branch ?? 'dev' }) });
+    }
+  }
+
+  if (route === '/api/tasks/add' && req.method === 'POST') {
+    if (isWorkerNode) {
+      return reply(403, { error: '这台电脑只负责干活，派任务请到主控电脑的控制台' });
+    }
+    const body = await readJsonBody(req);
+    const repo = String(body?.repo ?? '').trim();
+    const title = String(body?.title ?? '').trim();
+    if (!repo || !title) {
+      return reply(400, { error: '请填写目标仓库和任务标题' });
+    }
+    const dispatchedBy = String(body?.dispatchedBy ?? body?.operator ?? '').trim();
+    const idempotencyKey = String(body?.idempotencyKey ?? '').trim();
+    const source = req.headers['x-af-source'] === 'mcp' ? 'mcp' : 'api';
+    if (/^lead:/i.test(dispatchedBy)) {
+      const scopeRepo = dispatchedBy.slice(5).trim();
+      const norm = s => s.toLowerCase().replace(/^https?:\/\/(?:www\.)?github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
+      if (!scopeRepo || norm(scopeRepo) !== norm(repo)) {
+        runner?._writeAudit?.({
+          event: 'task_dispatch_denied',
+          source,
+          dispatchedBy,
+          repo,
+          title,
+          reason: 'lead_cross_repo',
+        });
+        return reply(403, { error: '项目负责人仅可向本仓库下发任务' });
+      }
+    }
+    const proj = (runner?.config?.projects ?? []).find(p => p.repo === repo);
+    const mode = body?.reviewMode ?? proj?.reviewPolicy?.defaultMode ?? runner.config?.reviewPolicy?.defaultMode ?? 'auto';
+    const reviewMode = mode === 'auto+batch' ? 'auto' : mode;
+    if (!REVIEW_MODES.includes(reviewMode)) return reply(400, { error: '不支持这种验收方式' });
+    const assignee = String(body?.assignee ?? '').trim();
+    const targetNode = String(body?.targetNode ?? '').trim();
+    const fleet = await listFleetProjects(runner);
+    const placed = fleet.projects.filter(p => p.repo === repo);
+    const branch = String(body?.branch ?? placed[0]?.branch ?? 'dev').trim() || 'dev';
+    const roles = placed.flatMap(p => (p.roles ?? []).map(r => ({ ...r, nodeName: p.nodeName, nodeId: p.nodeId })));
+    const warnings = [];
+    if (reviewMode === 'manager') {
+      const managers = roles.filter(isGmRole);
+      if (fleet.complete && managers.length === 0) return reply(400, { error: '该项目没有总经理岗位，请选择其他验收方式' });
+      if (assignee && managers.some(r => matchesRole(assignee, [r.id, ...(r.aliases ?? [])]))) {
+        return reply(400, { error: '执行人不能验收自己的任务' });
+      }
+    }
+    if (fleet.complete && roles.length === 0) {
+      warnings.push('还没有电脑接这个项目，任务会先放着，等加了岗位才有人做');
+    } else if (fleet.complete && assignee && !roles.some(r => matchesRole(assignee, [r.id, ...(r.aliases ?? [])]))) {
+      return reply(400, { error: `没有叫“${assignee}”的岗位，可选：${[...new Set(roles.map(r => r.id))].join('、')}` });
+    } else if (fleet.complete && !assignee && roles.every(r => r.onlyNamed)) {
+      warnings.push('现有岗位都只接点名的任务，这个任务没点名，不会有人做');
+    }
+    if (targetNode && !fleet.nodeNames.some(n => n.toLowerCase() === targetNode.toLowerCase())) {
+      return reply(400, { error: `没有叫“${targetNode}”的电脑，可选：${[...new Set(fleet.nodeNames)].join('、')}` });
+    }
+    try {
+      const out = await dispatchTaskFn({
+        repo,
+        url: proj?.url ?? null,
+        branch,
+        title,
+        assignee,
+        note: String(body?.note ?? '').trim(),
+        dependsOn: body?.dependsOn ?? [],
+        reviewMode,
+        model: String(body?.model ?? '').trim(),
+        modelCli: String(body?.modelCli ?? '').trim(),
+        effort: String(body?.effort ?? '').trim(),
+        workPaths: Array.isArray(body?.workPaths)
+          ? body.workPaths
+          : typeof body?.workPaths === 'string' && body.workPaths.trim()
+            ? body.workPaths.split(/[,，\n]+/).map(s => s.trim()).filter(Boolean)
+            : [],
+        dependsAccepted: reviewMode === 'batch' || body?.dependsAccepted === true,
+        parallelGroup: String(body?.parallelGroup ?? '').trim(),
+        needs: body?.needs ?? [],
+        slots: body?.slots ?? [],
+        targetNode,
+        idempotencyKey,
+        dataDir,
+        sshKeyPath: proj?.sshKeyPath ?? null,
+        dryRun: Boolean(body?.dryRun),
+      });
+      if (!body?.dryRun) {
+        runner?._writeAudit?.({
+          event: 'task_dispatch',
+          source,
+          dispatchedBy: dispatchedBy || 'manual',
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+          ...(out?.deduplicated ? { deduplicated: true } : {}),
+          repo,
+          task: out.id,
+          title,
+          assignee,
+          branch,
+        });
+        if (!out?.deduplicated) {
+          if (runner?.evaluateRepo) runner.evaluateRepo(repo).catch(() => {});
+          nudgePeers(runner, repo).catch(() => {});
+        }
+      }
+      return reply(200, { ok: true, ...out, ...(warnings.length ? { warning: warnings.join('；') } : {}) });
+    } catch (err) {
+      return reply(400, { error: err?.message ?? '派发任务失败' });
+    }
+  }
+  return false;
+}

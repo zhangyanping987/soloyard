@@ -1,0 +1,27 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "aider",
+  "label": "Aider",
+  "about": "开源的写代码 AI，用自己的密钥",
+  "tools": {
+    "aider": {
+      "login": {
+        "args": null,
+        "command": "",
+        "env": [
+          "OPENAI_API_KEY",
+          "ANTHROPIC_API_KEY",
+          "DEEPSEEK_API_KEY",
+          "OPENROUTER_API_KEY",
+          "GEMINI_API_KEY"
+        ],
+        "mode": "key"
+      },
+      "efforts": [
+        "low",
+        "medium",
+        "high"
+      ]
+    }
+  }
+}

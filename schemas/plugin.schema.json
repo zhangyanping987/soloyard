@@ -1,0 +1,308 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "soloyard 插件",
+  "type": "object",
+  "required": [
+    "id",
+    "label"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,30}$",
+      "description": "和文件名一样"
+    },
+    "label": {
+      "type": "string"
+    },
+    "about": {
+      "type": "string",
+      "description": "一句大白话，说它是干什么的"
+    },
+    "untested": {
+      "type": "boolean",
+      "description": "只按官方说明写的，还没真的跑过"
+    },
+    "apps": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "对应的电脑软件在菜单里的名字；认出来就推荐装"
+    },
+    "install": {
+      "type": "object",
+      "required": [
+        "bin",
+        "by"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "npm": {
+          "type": "string"
+        },
+        "script": {
+          "type": "object",
+          "properties": {
+            "posix": {
+              "type": "string"
+            },
+            "win32": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "bin": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sizeMb": {
+          "type": "number"
+        },
+        "by": {
+          "type": "string"
+        },
+        "warn": {
+          "type": "string"
+        }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "description": "键是命令行的代号",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "binaries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "protocol": {
+            "enum": [
+              "cli",
+              "acp"
+            ]
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "login": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "args": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "command": {
+                "type": "string"
+              },
+              "env": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "mode": {
+                "enum": [
+                  "url",
+                  "qr",
+                  "key"
+                ]
+              }
+            }
+          },
+          "quota": {
+            "type": "object",
+            "required": [
+              "args",
+              "remaining"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "ok": {
+                "type": "string"
+              },
+              "remaining": {
+                "type": "string"
+              },
+              "limit": {
+                "type": [
+                  "string",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "plan": {
+                "type": "string"
+              },
+              "unit": {
+                "type": "string"
+              }
+            }
+          },
+          "efforts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "能选的思考强度；args 里用 {effort} 占位"
+          },
+          "models": {
+            "type": "object",
+            "description": "怎么问它有哪些模型。回的是 JSON 就写 list 和各字段在哪（用点隔开），回的是一行一个就写 line",
+            "required": [
+              "args"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "list": {
+                "type": "string",
+                "description": "模型数组在哪"
+              },
+              "line": {
+                "type": "string",
+                "description": "正则，用 (?<id>…)、(?<name>…)、(?<flags>…) 取值；flags 里有 default 的是默认模型"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "isDefault": {
+                "type": "string"
+              },
+              "efforts": {
+                "type": "string",
+                "description": "能选的思考强度"
+              },
+              "effort": {
+                "type": "string",
+                "description": "默认的思考强度"
+              },
+              "rate": {
+                "type": "string",
+                "description": "扣多少积分"
+              },
+              "context": {
+                "type": "string",
+                "description": "一次能读多少"
+              },
+              "images": {
+                "type": "string",
+                "description": "能不能看图"
+              },
+              "only": {
+                "type": "object",
+                "description": "只留这些字段等于指定值的模型"
+              }
+            }
+          },
+          "facts": {
+            "type": "array",
+            "description": "还能问出来的：版本、最新版本、套餐、登录到期、连签天数",
+            "items": {
+              "type": "object",
+              "required": [
+                "args"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "version": {
+                  "type": "string"
+                },
+                "latestVersion": {
+                  "type": "string"
+                },
+                "plan": {
+                  "type": "string"
+                },
+                "expiresAt": {
+                  "type": "string"
+                },
+                "streakDays": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "signin": {
+      "type": "object",
+      "required": [
+        "mode"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": [
+            "auto",
+            "manual"
+          ]
+        },
+        "tool": {
+          "type": "string"
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "platforms": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "how": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

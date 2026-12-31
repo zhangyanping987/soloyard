@@ -1,0 +1,31 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "qwen",
+  "label": "Qwen Code",
+  "about": "阿里的写代码 AI",
+  "tools": {
+    "qwen": {
+      "displayName": "Qwen Code",
+      "binaries": [
+        "qwen"
+      ],
+      "args": [
+        "-p",
+        "{prompt}",
+        "--yolo"
+      ],
+      "login": {
+        "args": [
+          "auth",
+          "qwen-oauth"
+        ],
+        "command": "qwen auth qwen-oauth",
+        "env": [
+          "DASHSCOPE_API_KEY",
+          "OPENAI_API_KEY"
+        ],
+        "mode": "url"
+      }
+    }
+  }
+}

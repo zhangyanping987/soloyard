@@ -1,0 +1,31 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "kimi",
+  "label": "Kimi",
+  "about": "月之暗面的写代码 AI",
+  "tools": {
+    "kimi": {
+      "displayName": "Kimi CLI",
+      "binaries": [
+        "kimi"
+      ],
+      "args": [
+        "-p",
+        "{prompt}",
+        "--yolo"
+      ],
+      "login": {
+        "args": [
+          "login",
+          "--json"
+        ],
+        "command": "kimi login",
+        "env": [
+          "KIMI_API_KEY",
+          "MOONSHOT_API_KEY"
+        ],
+        "mode": "url"
+      }
+    }
+  }
+}
