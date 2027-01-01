@@ -110,6 +110,7 @@ export function pruneEmptyRecovery(workspacesDir, { dryRun = false, now = Date.n
 export function scanRecoveryWorkspaces(workspacesDir, {
   now = Date.now(),
   minAgeMs = 24 * 60 * 60_000,
+  minStaleBytes = 50 * 1024 * 1024,
   minBytes = 500 * 1024 * 1024,
 } = {}) {
   const empty = { count: 0, totalBytes: 0, totalGb: 0, staleCount: 0, staleBytes: 0, staleGb: 0, dirs: [] };
@@ -128,7 +129,7 @@ export function scanRecoveryWorkspaces(workspacesDir, {
       if (fs.readdirSync(full).length === 0) continue;
       const bytes = dirSizeBytes(full);
       const ageMs = Math.max(0, now - st.mtimeMs);
-      const stale = ageMs >= minAgeMs || bytes >= minBytes;
+      const stale = (ageMs >= minAgeMs && bytes >= minStaleBytes) || bytes >= minBytes;
       totalBytes += bytes;
       if (stale) {
         staleCount += 1;

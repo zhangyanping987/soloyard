@@ -92,10 +92,19 @@ export function diskAlert(freeGb, minFreeDiskGb = MIN_FREE_DISK_GB) {
 
 export function recoveryAlert(scan, { warnGb = 1 } = {}) {
   if (!scan || !scan.count || (scan.totalGb < warnGb && !scan.staleCount)) return null;
+  let conclusion;
+  if (scan.totalGb >= 0.1) {
+    conclusion = `旧暂存目录（${scan.count} 个）共占 ${scan.totalGb}GB 磁盘`;
+  } else if ((scan.totalBytes ?? 0) >= 1024 * 1024) {
+    const mb = Math.max(1, Math.round(scan.totalBytes / (1024 ** 2)));
+    conclusion = `旧暂存目录（${scan.count} 个）共占 ${mb}MB 磁盘`;
+  } else {
+    conclusion = `旧暂存目录（${scan.count} 个）占不到 1MB 磁盘`;
+  }
   return {
     level: 'warn',
     code: 'recovery_leftovers',
-    conclusion: `旧暂存目录（${scan.count} 个）共占 ${scan.totalGb}GB 磁盘`,
+    conclusion,
     action: '确认里面没有要留的改动后，可到数据目录 workspaces/.recovery-* 手动删掉腾出空间',
     fixCommand: '',
   };

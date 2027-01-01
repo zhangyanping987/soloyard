@@ -1152,6 +1152,7 @@ export class FleetRunner {
     }
     for (const c of this.doctorReport?.clis ?? []) {
       if (!c.installed || c.disabled || c.accountSummary?.quotaSource !== 'auto' || !isQuotaLow(c.accountSummary.quotaWindows)) continue;
+      if ((this.cliCooldowns.get(c.name) ?? 0) > Date.now()) continue;
       alerts.push({ level: 'warn', code: 'quota_low', cli: c.name, conclusion: `${c.displayName || c.name} 的额度快用完了`, action: '在“⋯ → 账号与额度”里看还剩多少、什么时候恢复' });
     }
     for (const b of this._budgetBlocks.values()) {

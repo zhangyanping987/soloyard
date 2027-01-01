@@ -2242,6 +2242,8 @@ Object.assign(window.FleetI18nEn.templates, {
   '#{} 又等 #{}': 'and #{} waits for #{}',
   '#{} 等 #{}': '#{} waits for #{}',
   '旧暂存目录（{} 个）共占 {}GB 磁盘': '{} stale staging folder(s) are using {}GB of disk',
+  '旧暂存目录（{} 个）共占 {}MB 磁盘': '{} stale staging folder(s) are using {}MB of disk',
+  '旧暂存目录（{} 个）占不到 1MB 磁盘': '{} stale staging folder(s) are using under 1MB of disk',
   '确认里面没有要留的改动后，可到数据目录 workspaces/.recovery-* 手动删掉腾出空间': 'Once you confirm nothing inside needs keeping, delete workspaces/.recovery-* in the data folder to free space',
   '已领的任务不受影响、做完的活不会丢；确认 {} 开机、未休眠且联网后会自动恢复': 'Claimed tasks are unaffected and finished work will not be lost; it resumes once {} is on, awake, and online',
 });

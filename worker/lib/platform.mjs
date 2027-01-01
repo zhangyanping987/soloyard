@@ -421,6 +421,34 @@ export function parseTmpDbusSocketPath(dbusAddr) {
   return sock;
 }
 
+function isLiveTmpDbus(addr) {
+  const sock = parseTmpDbusSocketPath(addr);
+  if (!sock) return true;
+  try { return fs.lstatSync(sock).isSocket(); } catch { return false; }
+}
+
+// Resolve a live D-Bus session bus address when an inherited/unit /tmp/dbus-* socket has gone stale
+// (e.g. after desktop session restart). Falls back to $XDG_RUNTIME_DIR/bus-address or $XDG_RUNTIME_DIR/bus.
+export function resolveLiveDbusAddress(dbusAddress = process.env.DBUS_SESSION_BUS_ADDRESS, runtimeDir = process.env.XDG_RUNTIME_DIR) {
+  const raw = String(dbusAddress ?? '').trim();
+  if (raw && isLiveTmpDbus(raw)) return raw;
+  const rt = String(runtimeDir ?? '').trim();
+  if (rt) {
+    try {
+      const addrFile = path.join(rt, 'bus-address');
+      if (fs.existsSync(addrFile)) {
+        const line = fs.readFileSync(addrFile, 'utf8').split(/\r?\n/).map(s => s.trim()).find(Boolean) ?? '';
+        if (line && isLiveTmpDbus(line)) return line;
+      }
+    } catch { /* unreadable or missing */ }
+    try {
+      const busSock = path.join(rt, 'bus');
+      if (fs.lstatSync(busSock).isSocket()) return `unix:path=${busSock}`;
+    } catch { /* missing or not a socket */ }
+  }
+  return raw;
+}
+
 // Device nodes a program needs to use the graphics card (NVIDIA, Mesa, and WSL2's /dev/dxg).
 export function listGpuDevices(devDir = '/dev') {
   try {
@@ -511,7 +539,8 @@ export function wrapSandbox(cmd, args, {
   // Pass through a single D-Bus session Unix socket under /tmp when desktop environments
   // (e.g. X11/sandboxed desktops) place $DBUS_SESSION_BUS_ADDRESS there instead of $XDG_RUNTIME_DIR/bus,
   // so CLIs like `agy` can reuse the desktop keyring session without exposing the rest of /tmp.
-  const tmpDbusSock = parseTmpDbusSocketPath(dbusAddress);
+  const effectiveDbus = resolveLiveDbusAddress(dbusAddress, runtimeDir);
+  const tmpDbusSock = parseTmpDbusSocketPath(effectiveDbus);
   if (tmpDbusSock) {
     try {
       if (fs.lstatSync(tmpDbusSock).isSocket()) {
@@ -646,9 +675,17 @@ export function spawnProcess(cmd, args, { cwd, env, timeoutMs = 4 * 60 * 60_000,
       resolve(result);
     };
 
+    let effectiveEnv = env;
+    if (!IS_WIN && !IS_MAC) {
+      const baseEnv = env ?? process.env;
+      const liveDbus = resolveLiveDbusAddress(baseEnv.DBUS_SESSION_BUS_ADDRESS, baseEnv.XDG_RUNTIME_DIR);
+      if (liveDbus && liveDbus !== String(baseEnv.DBUS_SESSION_BUS_ADDRESS ?? '').trim()) {
+        effectiveEnv = { ...baseEnv, DBUS_SESSION_BUS_ADDRESS: liveDbus };
+      }
+    }
     const child = spawn(...realProgram(cmd, args), {
       cwd,
-      env,
+      env: effectiveEnv,
       windowsHide: true,
       detached: !IS_WIN,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -785,14 +822,34 @@ function psSingleQuote(s) {
   return `'${String(s ?? '').replaceAll("'", "''")}'`;
 }
 
-// Registers an interactive desktop-logon Scheduled Task launching node.exe directly,
-// avoiding antivirus removal of .vbs files and keeping Windows Credential Manager accessible.
+// Registers an interactive desktop-logon Scheduled Task launching node.exe hidden via a small
+// PowerShell wrapper with redirected stdio, preventing conhost QuickEdit freezes and antivirus
+// removal of .vbs files while keeping Windows Credential Manager accessible.
 export function buildWindowsScheduledTaskPs(nodeBin, entryScript, configPath, { taskName = WIN_TASK_NAME, startNow = false } = {}) {
-  const args = `"${entryScript}" up --config "${configPath}"`;
+  const cfgDir = path.win32.dirname(String(configPath ?? ''));
+  const launcherPath = path.win32.join(cfgDir, 'soloyard-launch.ps1');
+  const outLog = path.win32.join(cfgDir, 'worker.stdout.log');
+  const errLog = path.win32.join(cfgDir, 'worker.stderr.log');
+  const nodeArgs = `"${entryScript}" up --config "${configPath}"`;
+  const launcherContent = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    `$exe = ${psSingleQuote(nodeBin)}`,
+    `$argLine = ${psSingleQuote(nodeArgs)}`,
+    `$outLog = ${psSingleQuote(outLog)}`,
+    `$errLog = ${psSingleQuote(errLog)}`,
+    `$dir = ${psSingleQuote(cfgDir)}`,
+    `try { Start-Process -FilePath $exe -ArgumentList $argLine -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog } catch { Start-Process -FilePath $exe -ArgumentList $argLine -WorkingDirectory $dir -WindowStyle Hidden }`,
+  ].join('\r\n');
+  const taskArgs = `-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "${launcherPath}"`;
   const lines = [
     "$ErrorActionPreference = 'Stop'",
+    `$launcherDir = ${psSingleQuote(cfgDir)}`,
+    `if ($launcherDir -and -not (Test-Path -LiteralPath $launcherDir)) { New-Item -ItemType Directory -Path $launcherDir -Force | Out-Null }`,
+    `$launcherPath = ${psSingleQuote(launcherPath)}`,
+    `$launcherBody = ${psSingleQuote(launcherContent)}`,
+    `[System.IO.File]::WriteAllText($launcherPath, $launcherBody, [System.Text.UTF8Encoding]::new($true))`,
     `$id = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name`,
-    `$action = New-ScheduledTaskAction -Execute ${psSingleQuote(nodeBin)} -Argument ${psSingleQuote(args)}`,
+    `$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ${psSingleQuote(taskArgs)}`,
     `$trigger = New-ScheduledTaskTrigger -AtLogOn -User $id`,
     `$principal = New-ScheduledTaskPrincipal -UserId $id -LogonType Interactive`,
     `$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Days 0)`,
@@ -882,7 +939,12 @@ export function buildAutoStartSpec(entryScript, configPath) {
     'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
     'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
   ]
-    .filter(k => typeof process.env[k] === 'string' && process.env[k].trim() && !/[\r\n]/.test(process.env[k]))
+    .filter(k => {
+      if (typeof process.env[k] !== 'string' || !process.env[k].trim() || /[\r\n]/.test(process.env[k])) return false;
+      // Ephemeral /tmp/dbus-* sockets change on desktop restart and would override PassEnvironment.
+      if (k === 'DBUS_SESSION_BUS_ADDRESS' && parseTmpDbusSocketPath(process.env[k])) return false;
+      return true;
+    })
     .map(k => `Environment="${k}=${process.env[k].replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
   const content = `[Unit]
 Description=Soloyard Worker and Control UI

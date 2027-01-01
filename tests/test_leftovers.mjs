@@ -184,18 +184,20 @@ test('a held folder: no claiming again, the board says who holds it, one button,
 
 test('a run closes what it left open in its folder and records only the names', { skip: process.platform !== 'linux' }, async () => {
   const tmp = makeTmp();
+  let pid = 0;
   try {
     const code = `const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'});c.unref();require('fs').writeFileSync('pid',String(c.pid));require('fs').writeFileSync('done.txt','x');console.log('all done')`;
     const runner = await makeRunner(tmp, makeProject(tmp), code);
     await runner.evaluateRepo('org/app');
     await settle(runner);
-    const pid = Number(fs.readFileSync(path.join(runner.workspacesDir, 'org_app-dev-1', 'pid'), 'utf8'));
+    pid = Number(fs.readFileSync(path.join(runner.workspacesDir, 'org_app-dev-1', 'pid'), 'utf8'));
     assert.ok(pid > 4);
     assert.ok(!alive(pid));
     const audit = fs.readFileSync(path.join(tmp, 'data', 'audit.log'), 'utf8').split('\n').filter(l => l.includes('leftovers_closed'));
     assert.equal(audit.length, 1);
     assert.ok(!audit[0].includes('setInterval'));
   } finally {
+    if (pid > 4) { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } }
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

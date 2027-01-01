@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -11,7 +12,7 @@ import { applyRelayUpdate, sanitizeWorkerConfig } from '../worker/lib/config-sto
 import { recoveryAlert } from '../worker/lib/doctor.mjs';
 import { toEnglish } from '../worker/lib/lang.mjs';
 import { scanRecoveryWorkspaces } from '../worker/lib/maintenance.mjs';
-import { buildWindowsScheduledTaskPs, chooseBestWindowsDataDir, WIN_TASK_NAME } from '../worker/lib/platform.mjs';
+import { buildAutoStartSpec, buildWindowsScheduledTaskPs, chooseBestWindowsDataDir, resolveLiveDbusAddress, WIN_TASK_NAME } from '../worker/lib/platform.mjs';
 import { createUiServer, summarizeAuditEntries } from '../worker/ui/server.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -31,11 +32,14 @@ function httpGet(port, reqPath, headers = {}) {
   });
 }
 
-test('Windows interactive scheduled task script configures LogonType Interactive and escapes quotes', () => {
+test('Windows interactive scheduled task script configures headless wrapper with LogonType Interactive and escapes quotes', () => {
   const ps = buildWindowsScheduledTaskPs("C:\\Program Files\\Node's\\node.exe", 'C:\\Users\\a\\.agent-fleet\\bin\\agent-fleet.mjs', 'C:\\Users\\a\\.agent-fleet\\worker.json', { startNow: true });
   assert.match(ps, new RegExp(`-TaskName '${WIN_TASK_NAME}'`));
   assert.match(ps, /-LogonType Interactive/);
-  assert.match(ps, /Node''s\\node\.exe/);
+  assert.match(ps, /-WindowStyle Hidden/);
+  assert.match(ps, /soloyard-launch\.ps1/);
+  assert.match(ps, /-RedirectStandardOutput/);
+  assert.match(ps, /Node''''s\\node\.exe/);
   assert.match(ps, /Start-ScheduledTask/);
   const noStart = buildWindowsScheduledTaskPs('node.exe', 'entry.mjs', 'cfg.json', { startNow: false });
   assert.doesNotMatch(noStart, /Start-ScheduledTask/);
@@ -49,7 +53,7 @@ test('chooseBestWindowsDataDir recommends the largest non-system drive only when
   assert.equal(chooseBestWindowsDataDir([{ name: 'C', freeGb: 10 }]), '');
 });
 
-test('scanRecoveryWorkspaces and recoveryAlert report non-empty stale recovery dirs without deleting them', () => {
+test('scanRecoveryWorkspaces and recoveryAlert suppress tiny old dirs and format MB/GB cleanly without deleting', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-rec-'));
   try {
     fs.mkdirSync(path.join(tmp, '.recovery-empty'));
@@ -61,14 +65,25 @@ test('scanRecoveryWorkspaces and recoveryAlert report non-empty stale recovery d
 
     const scan = scanRecoveryWorkspaces(tmp);
     assert.equal(scan.count, 1);
-    assert.equal(scan.staleCount, 1);
+    assert.equal(scan.staleCount, 0, 'tiny leftover under 50MB is not flagged stale');
     assert.equal(scan.dirs[0].name, '.recovery-old');
     assert.ok(fs.existsSync(path.join(full, 'keep.txt')), 'never deletes files');
+    assert.equal(recoveryAlert(scan), null);
 
-    const alert = recoveryAlert(scan);
-    assert.equal(alert?.code, 'recovery_leftovers');
-    assert.equal(alert?.level, 'warn');
-    assert.equal(toEnglish(alert.conclusion), '1 stale staging folder(s) are using 0GB of disk');
+    const mbAlert = recoveryAlert({ count: 2, totalBytes: 60 * 1024 * 1024, totalGb: 0.06, staleCount: 1 });
+    assert.equal(mbAlert?.code, 'recovery_leftovers');
+    assert.equal(mbAlert?.level, 'warn');
+    assert.equal(mbAlert?.conclusion, '旧暂存目录（2 个）共占 60MB 磁盘');
+    assert.equal(toEnglish(mbAlert.conclusion), '2 stale staging folder(s) are using 60MB of disk');
+
+    const smallAlert = recoveryAlert({ count: 1, totalBytes: 120 * 1024, totalGb: 0, staleCount: 1 });
+    assert.equal(smallAlert?.conclusion, '旧暂存目录（1 个）占不到 1MB 磁盘');
+    assert.equal(toEnglish(smallAlert.conclusion), '1 stale staging folder(s) are using under 1MB of disk');
+
+    const gbAlert = recoveryAlert({ count: 1, totalBytes: 1.5 * 1024 ** 3, totalGb: 1.5, staleCount: 1 });
+    assert.equal(gbAlert?.conclusion, '旧暂存目录（1 个）共占 1.5GB 磁盘');
+    assert.equal(toEnglish(gbAlert.conclusion), '1 stale staging folder(s) are using 1.5GB of disk');
+
     assert.equal(recoveryAlert({ count: 0, totalGb: 0, staleCount: 0 }), null);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -151,4 +166,37 @@ test('store_offline updated wording translates cleanly to English', () => {
     toEnglish('已领的任务不受影响、做完的活不会丢；确认 zhang 开机、未休眠且联网后会自动恢复'),
     'Claimed tasks are unaffected and finished work will not be lost; it resumes once zhang is on, awake, and online',
   );
+});
+
+test('resolveLiveDbusAddress keeps valid addresses and recovers from stale /tmp dbus sockets via runtimeDir', { skip: process.platform === 'win32' }, async () => {
+  assert.equal(resolveLiveDbusAddress('unix:path=/run/user/1000/bus', ''), 'unix:path=/run/user/1000/bus');
+  assert.equal(resolveLiveDbusAddress('unix:path=/tmp/dbus-nonexistent-xyz,guid=abc', ''), 'unix:path=/tmp/dbus-nonexistent-xyz,guid=abc');
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-dbus-'));
+  const rtDir = path.join(tmp, 'rt');
+  fs.mkdirSync(rtDir, { recursive: true });
+  const sockPath = path.join(tmp, 'live.sock');
+  const server = net.createServer();
+  await new Promise(resolve => server.listen(sockPath, resolve));
+  try {
+    const liveAddr = `unix:path=${sockPath},guid=live123`;
+    fs.writeFileSync(path.join(rtDir, 'bus-address'), `${liveAddr}\n`, 'utf8');
+    assert.equal(resolveLiveDbusAddress('unix:path=/tmp/dbus-stale-missing,guid=old', rtDir), liveAddr);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('buildAutoStartSpec on Linux does not hardcode ephemeral /tmp/dbus-* into Environment=', { skip: process.platform !== 'linux' }, () => {
+  const prev = process.env.DBUS_SESSION_BUS_ADDRESS;
+  process.env.DBUS_SESSION_BUS_ADDRESS = 'unix:path=/tmp/dbus-ephemeral-test,guid=123';
+  try {
+    const spec = buildAutoStartSpec('/app/bin/agent-fleet.mjs', '/app/worker.json');
+    assert.doesNotMatch(spec.content, /Environment="DBUS_SESSION_BUS_ADDRESS=/);
+    assert.match(spec.content, /PassEnvironment=DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR DISPLAY/);
+  } finally {
+    if (prev === undefined) delete process.env.DBUS_SESSION_BUS_ADDRESS;
+    else process.env.DBUS_SESSION_BUS_ADDRESS = prev;
+  }
 });
