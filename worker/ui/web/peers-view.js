@@ -169,12 +169,7 @@ function renderModelProfilesForm() {
   }).join('') || '<div class="hint">这台电脑还没有装 AI 工具</div>';
 }
 
-// Off until somebody asks for it: platforms may take several accounts as a way around their limits.
-async function loadSettingsEnvTools(targetNode = realNode(state.activeNode)) {
-  const box = document.getElementById('rmEnvToolsBox');
-  if (!box) return;
-  box.textContent = '正在检查可选基础工具...';
-  const data = await fetch(apiUrl('/api/environment', targetNode)).then(r => (r.ok ? r.json() : null)).catch(() => null);
+function paintSettingsEnvTools(box, data, targetNode) {
   if (!data?.base?.items) {
     box.textContent = '暂未获取到基础工具状态';
     return;
@@ -208,18 +203,36 @@ async function loadSettingsEnvTools(targetNode = realNode(state.activeNode)) {
   });
 }
 
+// Off until somebody asks for it: platforms may take several accounts as a way around their limits.
+async function loadSettingsEnvTools(targetNode = realNode(state.activeNode)) {
+  const box = document.getElementById('rmEnvToolsBox');
+  if (!box) return;
+  const cached = typeof acctEnv !== 'undefined' ? acctEnv.get(targetNode) : null;
+  if (cached?.base?.items) paintSettingsEnvTools(box, cached, targetNode);
+  else box.textContent = '正在检查可选基础工具...';
+  const data = await fetchWithTimeout(apiUrl('/api/environment', targetNode), {}, 10_000).then(r => (r.ok ? r.json() : null)).catch(() => null);
+  if (data) {
+    if (typeof acctEnv !== 'undefined') acctEnv.set(targetNode, data);
+    paintSettingsEnvTools(box, data, targetNode);
+  } else if (!cached?.base?.items) {
+    box.textContent = '暂未获取到基础工具状态';
+  }
+}
+
 async function showMultiAccount() {
   const box = document.getElementById('rmMulti');
   const node = realNode(state.activeNode);
-  box.checked = false;
-  box.disabled = true;
-  const data = await fetch(apiUrl('/api/accounts', node)).then(r => (r.ok ? r.json() : null)).catch(() => null);
-  if (node !== realNode(state.activeNode)) return;
-  box.checked = data?.multiAccount === true;
-  box.disabled = node !== 'local' || !data;
+  const cached = typeof acctCache !== 'undefined' ? acctCache.get(node) : null;
+  box.checked = cached?.multiAccount === true;
+  box.disabled = node !== 'local' || !cached;
   document.getElementById('rmMultiHint').textContent = node === 'local'
     ? '默认关。平台可能把几个账号轮着用当成绕开限制而封号，要用再开。开了以后到“账号与额度”里加。'
     : `要在 ${nodeName(node)} 自己的控制台里改。`;
+  const data = await fetchWithTimeout(apiUrl('/api/accounts', node), {}, 10_000).then(r => (r.ok ? r.json() : null)).catch(() => null);
+  if (node !== realNode(state.activeNode)) return;
+  if (data && typeof acctCache !== 'undefined') acctCache.set(node, data);
+  box.checked = (data ?? cached)?.multiAccount === true;
+  box.disabled = node !== 'local' || !(data ?? cached);
 }
 
 document.getElementById('rmAdvice').onchange = async e => {
@@ -348,8 +361,8 @@ async function runNodesUpgrade(nodeIds, triggerBtn) {
   let restartedLocal = false;
 
   try {
-    // Always upgrade and restart remote peers FIRST, then local Hub LAST so the UI stays connected.
-    for (const id of remoteIds) {
+    // Always upgrade and restart remote peers FIRST (in parallel), then local Hub LAST so the UI stays connected.
+    await Promise.all(remoteIds.map(async id => {
       if (isFleetMode) setStatus(id, '<span class="pill">正在下载并自检...</span>');
       else body.innerHTML = '<div class="banner"><div>正在下载并自检...</div></div>';
       try {
@@ -363,20 +376,20 @@ async function runNodesUpgrade(nodeIds, triggerBtn) {
           const errMsg = esc(res.data?.error || '更新失败');
           if (isFleetMode) setStatus(id, `<span class="pill bad">更新失败</span> <span class="hint">${errMsg}</span>`);
           else body.innerHTML = `<div class="banner bad"><div>更新没成功：${errMsg}</div></div>`;
-          continue;
+          return;
         }
         anyUpdated = true;
         const nextVer = fmtVersion(res.data.upgradedVersion || res.data.currentVersion, res.data.upgradedTo || res.data.currentSha);
         if (!res.data.needsRestart) {
           if (isFleetMode) setStatus(id, `<span class="pill ok">已是最新 ${esc(nextVer)}</span>`);
           else body.innerHTML = `<div class="banner ok"><div>已经是最新版本（${esc(nextVer)}）</div></div>`;
-          continue;
+          return;
         }
         const busy = await isNodeBusyNow(id);
         if (busy) {
           if (isFleetMode) setStatus(id, `<span class="pill ok">代码已更新 ${esc(nextVer)}</span> <span class="hint">正在干活，做完后手动重启生效</span>`);
           else body.innerHTML = `<div class="banner ok"><div>代码已更新到 <b>${esc(nextVer)}</b>，正在干活，做完后手动重启生效</div></div>`;
-          continue;
+          return;
         }
         const prevHealth = await fetch(apiUrl('/healthz', id), { cache: 'no-store' }).then(r => r.json()).catch(() => null);
         if (isFleetMode) setStatus(id, '<span class="pill">正在重启...</span>');
@@ -387,7 +400,7 @@ async function runNodesUpgrade(nodeIds, triggerBtn) {
         if (!rst.ok) {
           if (isFleetMode) setStatus(id, `<span class="pill warn">代码已更新 ${esc(nextVer)}</span> <span class="hint">${esc(rst.data?.error || '重启失败，请手动重启')}</span>`);
           else body.innerHTML = `<div class="banner"><div>代码已更新到 <b>${esc(nextVer)}</b>，但没能自动重启：${esc(rst.data?.error || '')}</div></div>`;
-          continue;
+          return;
         }
         await waitNodeBack(id, prevHealth?.startedAt ?? null);
         if (isFleetMode) setStatus(id, `<span class="pill ok">已更新到 ${esc(nextVer)}</span>`);
@@ -397,7 +410,7 @@ async function runNodesUpgrade(nodeIds, triggerBtn) {
         if (isFleetMode) setStatus(id, `<span class="pill bad">更新失败</span> <span class="hint">${esc(err.message)}</span>`);
         else body.innerHTML = `<div class="banner bad"><div>更新没成功：${esc(err.message)}</div></div>`;
       }
-    }
+    }));
 
     if (includeLocal) {
       if (isFleetMode) setStatus('local', '<span class="pill">正在下载并自检...</span>');
@@ -588,7 +601,7 @@ async function toggleAutoStart(enable, btn) {
   await withBusy(btn, enable ? '正在开启...' : '正在关闭...', async () => {
     await postJson(apiUrl('/api/control/autostart'), { action: enable ? 'enable' : 'disable' });
     showToast(enable ? '以后开机会自动启动' : '以后开机不会自动启动');
-    await refresh();
+    refresh();
   });
 }
 
@@ -747,7 +760,10 @@ async function switchNode(nodeId) {
       if (nodeId === 'local') state.localConfig = bundle.config;
     }
     if (bundle.signin !== undefined) state.signin = bundle.signin;
-    if (bundle.accounts !== undefined) state.accounts = bundle.accounts;
+    if (bundle.accounts !== undefined) {
+      state.accounts = bundle.accounts;
+      if (typeof acctCache !== 'undefined' && bundle.accounts?.clis) acctCache.set(nodeId, bundle.accounts);
+    }
     state.tasks = withSentTasks(bundle.tasks ?? []);
     state.switchingTo = null;
     state.nodeLoading = false;
@@ -772,11 +788,148 @@ async function switchNode(nodeId) {
   }
 }
 
+function paintPeersList() {
+  const peers = state.localConfig?.peers ?? [];
+  const fleetNodes = state.fleet?.nodes ?? [];
+  const hubProjectsCount = state.localConfig?.projects?.length ?? 0;
+  const syncAllBtn = document.getElementById('peersSyncAllProjectsBtn');
+  if (syncAllBtn) {
+    syncAllBtn.style.display = peers.length > 0 && hubProjectsCount > 0 ? 'inline-flex' : 'none';
+    syncAllBtn.onclick = async () => {
+      if (!await askConfirm('把这里的项目加到全部电脑？', `${(state.localConfig?.projects ?? []).map(p => p.displayName || p.repo).join('、')} 会加到 ${peers.length} 台电脑上。那边已经设好的岗位不会变；没设岗位的只看进度，不干活。`, { okText: '加过去' })) return;
+      syncAllBtn.disabled = true;
+      syncAllBtn.textContent = '正在加...';
+      showBoxError('peersError', '');
+      try {
+        const res = await fetch('/api/peers/sync-projects', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        }).then(async r => ({ ok: r.ok, data: await r.json() }));
+        if (!res.ok) return showBoxError('peersError', res.data.error || '同步项目失败');
+        const d = res.data;
+        const okAll = d.peersOk === d.peersTotal;
+        if (!okAll) showBoxError('peersError', (d.results ?? []).filter(r => !r.ok).map(r => r.error).join('；'));
+        showToast(`${d.projectsCount} 个项目已加到 ${d.peersOk}/${d.peersTotal} 台电脑`, okAll ? 'ok' : 'warn');
+        refresh();
+      } catch (err) {
+        showBoxError('peersError', err.message);
+      } finally {
+        syncAllBtn.disabled = false;
+        syncAllBtn.textContent = '把这里的项目加到全部电脑';
+      }
+    };
+  }
+  const listEl = document.getElementById('peersList');
+  listEl.innerHTML = peers.length ? peers.map(p => {
+    const fn = fleetNodes.find(n => n.id === p.id);
+    const cls = fn ? (fn.online && !cannotWork(fn) ? 'ok' : 'bad') : 'warn';
+    const syncProjBtn = hubProjectsCount > 0 && fn?.online
+      ? `<button type="button" class="sm" data-sync-proj-peer="${esc(p.id)}">把项目加过去</button>`
+      : '';
+    const syncGhBtn = state.localGithub?.loggedIn && fn?.online && usesGithub() !== false
+      ? `<button type="button" class="sm" data-sync-gh-peer="${esc(p.id)}">用这里的 GitHub 登录</button>`
+      : '';
+    const isRelay = String(p.url || '').startsWith('relay://');
+    const transBadge = isRelay
+      ? '<span class="transport-pill relay" title="经过云服务器，全程加密">云服务器</span>'
+      : '<span class="transport-pill lan" title="同一个局域网里直接连">直连</span>';
+    return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:13px;">` +
+      `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;"><i class="dot ${cls}"></i> <b>${esc(p.name)}</b> ${transBadge} <span class="hint">${esc(p.url)}</span></div>` +
+      `<div style="display:flex;gap:6px;flex-wrap:wrap;">` +
+      `${syncProjBtn}` +
+      `${syncGhBtn}` +
+      `<button type="button" class="sm" data-open-peer="${esc(p.id)}">打开</button>` +
+      `<button type="button" class="sm danger" data-del-peer="${esc(p.id)}">移除</button>` +
+      `</div></div>`;
+  }).join('') : '<div class="hint">还没接入其他电脑。粘贴对方的配对码就能在一个网页里管全部电脑。</div>';
+  listEl.querySelectorAll('[data-sync-proj-peer]').forEach(btn => {
+    btn.onclick = async () => {
+      const pid = btn.dataset.syncProjPeer;
+      btn.disabled = true;
+      btn.textContent = '正在加...';
+      showBoxError('peersError', '');
+      try {
+        const res = await fetch('/api/peers/sync-projects', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ peerId: pid }),
+        }).then(async r => ({ ok: r.ok, data: await r.json() }));
+        if (!res.ok) return showBoxError('peersError', res.data.error || '同步项目失败');
+        const pr = res.data.results?.[0];
+        if (pr?.ok) {
+          showToast(`${res.data.projectsCount} 个项目已加到 ${pr.peerName || pid}`);
+        } else {
+          showBoxError('peersError', pr?.error || '没加成功，再试一次');
+        }
+        refresh();
+      } catch (err) {
+        showBoxError('peersError', err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '把项目加过去';
+      }
+    };
+  });
+  listEl.querySelectorAll('[data-sync-gh-peer]').forEach(btn => {
+    btn.onclick = async () => {
+      const pid = btn.dataset.syncGhPeer;
+      btn.disabled = true;
+      btn.textContent = '同步中...';
+      try {
+        const res = await fetch('/api/peers/sync-github', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ peerId: pid }),
+        }).then(async r => ({ ok: r.ok, data: await r.json() }));
+        if (!res.ok) return showBoxError('peersError', res.data.error || '同步失败');
+        showToast(`${res.data.peerName || pid} 已用 @${res.data.username || ''} 登录 GitHub`);
+        refresh();
+        renderPeersModal();
+      } catch (err) {
+        showBoxError('peersError', err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '用这里的 GitHub 登录';
+      }
+    };
+  });
+  listEl.querySelectorAll('[data-open-peer]').forEach(btn => {
+    btn.onclick = () => { document.getElementById('peersModal').close(); switchNode(btn.dataset.openPeer); };
+  });
+  listEl.querySelectorAll('[data-del-peer]').forEach(btn => {
+    btn.onclick = async () => {
+      const pid = btn.dataset.delPeer;
+      if (!await askConfirm(`移除 ${nodeName(pid)}？`, '这里不再显示它。那台电脑上的程序照常运行，要再连上得重新粘贴配对码。', { okText: '移除', danger: true })) return;
+      const prevPeers = state.localConfig?.peers ? [...state.localConfig.peers] : null;
+      const prevNodes = state.fleet?.nodes ? [...state.fleet.nodes] : null;
+      if (state.localConfig?.peers) state.localConfig = { ...state.localConfig, peers: state.localConfig.peers.filter(p => p.id !== pid) };
+      if (state.fleet?.nodes) state.fleet = { ...state.fleet, nodes: state.fleet.nodes.filter(n => n.id !== pid) };
+      if (state.activeNode === pid) state.activeNode = 'local';
+      paintPeersList();
+      render();
+      try {
+        await postJson(`/api/peers?id=${encodeURIComponent(pid)}`, undefined, 'DELETE');
+        showToast(`已移除 ${pid}`);
+        refresh();
+      } catch (err) {
+        if (prevPeers && state.localConfig) state.localConfig = { ...state.localConfig, peers: prevPeers };
+        if (prevNodes && state.fleet) state.fleet = { ...state.fleet, nodes: prevNodes };
+        paintPeersList();
+        render();
+        showBoxError('peersError', err.message);
+      }
+    };
+  });
+}
+
 async function renderPeersModal() {
   showBoxError('peersError', '');
+  paintPeersList();
+  const prevPeersJson = JSON.stringify(state.localConfig?.peers ?? []);
   const [ra, localCfg] = await Promise.all([
-    fetch('/api/remote-access').then(r => r.json()).catch(e => ({ error: e.message })),
-    fetch('/api/config').then(r => r.json()).catch(() => state.localConfig),
+    fetchWithTimeout('/api/remote-access', {}, 10_000).then(r => r.json()).catch(e => ({ error: e.message })),
+    fetchWithTimeout('/api/config', {}, 10_000).then(r => r.json()).catch(() => state.localConfig),
   ]);
   if (localCfg) state.localConfig = localCfg;
   const raRelayBadge = document.getElementById('raRelayBadge');
@@ -858,127 +1011,9 @@ async function renderPeersModal() {
     raCodes.innerHTML = '';
   }
 
-  const peers = state.localConfig?.peers ?? [];
-  const fleetNodes = state.fleet?.nodes ?? [];
-  const hubProjectsCount = state.localConfig?.projects?.length ?? 0;
-  const syncAllBtn = document.getElementById('peersSyncAllProjectsBtn');
-  if (syncAllBtn) {
-    syncAllBtn.style.display = peers.length > 0 && hubProjectsCount > 0 ? 'inline-flex' : 'none';
-    syncAllBtn.onclick = async () => {
-      if (!await askConfirm('把这里的项目加到全部电脑？', `${(state.localConfig?.projects ?? []).map(p => p.displayName || p.repo).join('、')} 会加到 ${peers.length} 台电脑上。那边已经设好的岗位不会变；没设岗位的只看进度，不干活。`, { okText: '加过去' })) return;
-      syncAllBtn.disabled = true;
-      syncAllBtn.textContent = '正在加...';
-      showBoxError('peersError', '');
-      try {
-        const res = await fetch('/api/peers/sync-projects', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({}),
-        }).then(async r => ({ ok: r.ok, data: await r.json() }));
-        if (!res.ok) return showBoxError('peersError', res.data.error || '同步项目失败');
-        const d = res.data;
-        const okAll = d.peersOk === d.peersTotal;
-        if (!okAll) showBoxError('peersError', (d.results ?? []).filter(r => !r.ok).map(r => r.error).join('；'));
-        showToast(`${d.projectsCount} 个项目已加到 ${d.peersOk}/${d.peersTotal} 台电脑`, okAll ? 'ok' : 'warn');
-        await refresh();
-      } catch (err) {
-        showBoxError('peersError', err.message);
-      } finally {
-        syncAllBtn.disabled = false;
-        syncAllBtn.textContent = '把这里的项目加到全部电脑';
-      }
-    };
+  if (JSON.stringify(state.localConfig?.peers ?? []) !== prevPeersJson) {
+    paintPeersList();
   }
-  const listEl = document.getElementById('peersList');
-  listEl.innerHTML = peers.length ? peers.map(p => {
-    const fn = fleetNodes.find(n => n.id === p.id);
-    const cls = fn ? (fn.online && !cannotWork(fn) ? 'ok' : 'bad') : 'warn';
-    const syncProjBtn = hubProjectsCount > 0 && fn?.online
-      ? `<button type="button" class="sm" data-sync-proj-peer="${esc(p.id)}">把项目加过去</button>`
-      : '';
-    const syncGhBtn = state.localGithub?.loggedIn && fn?.online && usesGithub() !== false
-      ? `<button type="button" class="sm" data-sync-gh-peer="${esc(p.id)}">用这里的 GitHub 登录</button>`
-      : '';
-    const isRelay = String(p.url || '').startsWith('relay://');
-    const transBadge = isRelay
-      ? '<span class="transport-pill relay" title="经过云服务器，全程加密">云服务器</span>'
-      : '<span class="transport-pill lan" title="同一个局域网里直接连">直连</span>';
-    return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:13px;">` +
-      `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;"><i class="dot ${cls}"></i> <b>${esc(p.name)}</b> ${transBadge} <span class="hint">${esc(p.url)}</span></div>` +
-      `<div style="display:flex;gap:6px;flex-wrap:wrap;">` +
-      `${syncProjBtn}` +
-      `${syncGhBtn}` +
-      `<button type="button" class="sm" data-open-peer="${esc(p.id)}">打开</button>` +
-      `<button type="button" class="sm danger" data-del-peer="${esc(p.id)}">移除</button>` +
-      `</div></div>`;
-  }).join('') : '<div class="hint">还没接入其他电脑。粘贴对方的配对码就能在一个网页里管全部电脑。</div>';
-  listEl.querySelectorAll('[data-sync-proj-peer]').forEach(btn => {
-    btn.onclick = async () => {
-      const pid = btn.dataset.syncProjPeer;
-      btn.disabled = true;
-      btn.textContent = '正在加...';
-      showBoxError('peersError', '');
-      try {
-        const res = await fetch('/api/peers/sync-projects', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ peerId: pid }),
-        }).then(async r => ({ ok: r.ok, data: await r.json() }));
-        if (!res.ok) return showBoxError('peersError', res.data.error || '同步项目失败');
-        const pr = res.data.results?.[0];
-        if (pr?.ok) {
-          showToast(`${res.data.projectsCount} 个项目已加到 ${pr.peerName || pid}`);
-        } else {
-          showBoxError('peersError', pr?.error || '没加成功，再试一次');
-        }
-        await refresh();
-      } catch (err) {
-        showBoxError('peersError', err.message);
-      } finally {
-        btn.disabled = false;
-        btn.textContent = '把项目加过去';
-      }
-    };
-  });
-  listEl.querySelectorAll('[data-sync-gh-peer]').forEach(btn => {
-    btn.onclick = async () => {
-      const pid = btn.dataset.syncGhPeer;
-      btn.disabled = true;
-      btn.textContent = '同步中...';
-      try {
-        const res = await fetch('/api/peers/sync-github', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ peerId: pid }),
-        }).then(async r => ({ ok: r.ok, data: await r.json() }));
-        if (!res.ok) return showBoxError('peersError', res.data.error || '同步失败');
-        showToast(`${res.data.peerName || pid} 已用 @${res.data.username || ''} 登录 GitHub`);
-        await refresh();
-        await renderPeersModal();
-      } catch (err) {
-        showBoxError('peersError', err.message);
-      } finally {
-        btn.disabled = false;
-        btn.textContent = '用这里的 GitHub 登录';
-      }
-    };
-  });
-  listEl.querySelectorAll('[data-open-peer]').forEach(btn => {
-    btn.onclick = () => { document.getElementById('peersModal').close(); switchNode(btn.dataset.openPeer); };
-  });
-  listEl.querySelectorAll('[data-del-peer]').forEach(btn => {
-    btn.onclick = async () => {
-      const pid = btn.dataset.delPeer;
-      if (!await askConfirm(`移除 ${nodeName(pid)}？`, '这里不再显示它。那台电脑上的程序照常运行，要再连上得重新粘贴配对码。', { okText: '移除', danger: true })) return;
-      await withBusy(btn, '正在移除...', async () => {
-        await postJson(`/api/peers?id=${encodeURIComponent(pid)}`, undefined, 'DELETE');
-        if (state.activeNode === pid) state.activeNode = 'local';
-        await refresh();
-        await renderPeersModal();
-        showToast(`已移除 ${pid}`);
-      }, 'peersError');
-    };
-  });
 }
 
 async function openPeersModal() {
@@ -993,8 +1028,8 @@ if (raRelayEnableEl) {
     showBoxError('peersError', '');
     return withBusy(raRelayEnableEl, '正在生成...', async () => {
       await postJson('/api/remote-access', { relayOnly: true });
-      await refresh();
       await renderPeersModal();
+      refresh();
       showToast('配对码已生成');
     }, 'peersError');
   };
@@ -1017,7 +1052,8 @@ document.getElementById('raToggleBtn').onclick = async e => {
   const enable = !state.localConfig?.remoteAccess?.enabled;
   const done = await withBusy(e.currentTarget, enable ? '正在开启...' : '正在关闭...', async () => {
     await postJson('/api/remote-access', { enabled: enable });
-    await refresh();
+    if (state.localConfig) state.localConfig = { ...state.localConfig, remoteAccess: { ...(state.localConfig.remoteAccess ?? {}), enabled: enable } };
+    refresh();
     return true;
   }, 'peersError');
   if (!done) return;
@@ -1060,9 +1096,15 @@ document.getElementById('peerAddBtn').onclick = async () => {
     document.getElementById('peerUrlInput').value = '';
     document.getElementById('peerTokenInput').value = '';
     document.getElementById('peerNameInput').value = '';
-    await refresh();
-    await renderPeersModal();
+    if (res.data?.peer && state.localConfig) {
+      const peers = Array.isArray(state.localConfig.peers) ? [...state.localConfig.peers] : [];
+      if (!peers.some(p => p.id === res.data.peer.id)) peers.push(res.data.peer);
+      state.localConfig = { ...state.localConfig, peers };
+    }
+    paintPeersList();
+    render();
     showToast(`已连接：${res.data.peer.name}`);
+    refresh();
   } catch (err) {
     showBoxError('peersError', err.message);
   } finally {

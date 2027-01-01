@@ -561,6 +561,121 @@ export async function dispatchPlanTask({
   });
 }
 
+export async function dispatchPlanTasksBatch({
+  repo,
+  url = null,
+  branch = 'dev',
+  tasks = [],
+  dataDir = null,
+  sshKeyPath = null,
+  dryRun = false,
+} = {}) {
+  if (!Array.isArray(tasks) || tasks.length === 0) throw new Error('任务列表不能为空');
+  const remoteUrl = url || repoToUrl(repo);
+  const env = sshEnv(sshKeyPath);
+  const repoKey = `${repo.trim().toLowerCase()}:${branch}`;
+  const idempKeyOf = t => {
+    const clean = String(t?.idempotencyKey ?? '').trim();
+    return clean ? `${repoKey}:${clean}` : '';
+  };
+
+  return await withRepoLock(repoKey, async () => {
+    const store = !dryRun ? loadIdempotencyStore(dataDir) : null;
+    const now = Date.now();
+    const results = new Array(tasks.length).fill(null);
+    const pendingIndices = [];
+    for (let i = 0; i < tasks.length; i += 1) {
+      const k = idempKeyOf(tasks[i]);
+      const hit = k && store ? store.get(k) : null;
+      if (hit && hit.result && now - Number(hit.at || 0) <= IDEMPOTENCY_TTL_MS) {
+        results[i] = { ...hit.result, deduplicated: true };
+      } else {
+        pendingIndices.push(i);
+      }
+    }
+    if (pendingIndices.length === 0) {
+      return { ok: true, dryRun, repo, branch, pushed: false, tasks: results };
+    }
+
+    const out = await editPlan({
+      remoteUrl, branch, env, dryRun, dataDir,
+      edit: (current, dir) => {
+        let text = current;
+        let usedIds = highestArchivedId(dir);
+        const assignedIds = new Array(tasks.length).fill(null);
+        for (let i = 0; i < tasks.length; i += 1) {
+          if (results[i]?.id) assignedIds[i] = results[i].id;
+        }
+        const added = [];
+        const batchResults = results.map(r => (r ? { ...r } : null));
+        for (const i of pendingIndices) {
+          const item = tasks[i];
+          const explicitDeps = Array.isArray(item.dependsOn)
+            ? item.dependsOn.map(Number).filter(n => Number.isInteger(n) && n > 0)
+            : String(item.dependsOn ?? '').split(/[,，\s、]+/).map(Number).filter(n => Number.isInteger(n) && n > 0);
+          const refDeps = (Array.isArray(item.afterIndices) ? item.afterIndices : [])
+            .map(idx => assignedIds[Number(idx)])
+            .filter(n => Number.isInteger(n) && n > 0);
+          const mergedDeps = [...new Set([...explicitDeps, ...refDeps])];
+          const appended = appendPlanTask(text, {
+            usedIds,
+            title: item.title,
+            type: item.type ?? '计划',
+            assignee: item.assignee ?? '',
+            note: item.note ?? '',
+            dependsOn: mergedDeps,
+            dependsAccepted: item.dependsAccepted === true || item.reviewMode === 'batch',
+            reviewMode: item.reviewMode ?? 'auto',
+            model: item.model ?? '',
+            modelCli: item.modelCli ?? '',
+            effort: item.effort ?? '',
+            workPaths: item.workPaths ?? [],
+            parallelGroup: item.parallelGroup ?? '',
+            needs: item.needs ?? [],
+            slots: item.slots ?? [],
+            targetNode: item.targetNode ?? '',
+          });
+          text = appended.content;
+          if (appended.id > usedIds) usedIds = appended.id;
+          assignedIds[i] = appended.id;
+          const entry = {
+            id: appended.id,
+            row: appended.row,
+            title: String(item.title).trim(),
+            deduplicated: false,
+          };
+          added.push(entry);
+          batchResults[i] = entry;
+        }
+        const idSummary = added.map(x => `#${x.id}`).join(', ').slice(0, 60);
+        return {
+          content: text,
+          message: `plan: add ${added.length} tasks (${idSummary})`,
+          result: { added, batchResults },
+        };
+      },
+    });
+
+    if (!dryRun && store) {
+      let dirty = false;
+      for (const i of pendingIndices) {
+        const k = idempKeyOf(tasks[i]);
+        const entry = out.batchResults[i];
+        if (k && entry) {
+          store.set(k, {
+            at: Date.now(),
+            result: { ok: true, dryRun: false, repo, branch, id: entry.id, row: entry.row, title: entry.title, pushed: true },
+          });
+          dirty = true;
+        }
+      }
+      if (dirty) saveIdempotencyStore(dataDir, store);
+    }
+
+    return { ok: true, dryRun, repo, branch, pushed: !dryRun, tasks: out.batchResults };
+  });
+}
+
 export async function askPlanTask({ repo, url = null, branch = 'dev', id, sshKeyPath = null, dataDir = null, ...ask } = {}) {
   return await withRepoLock(`${repo.trim().toLowerCase()}:${branch}`, () => editPlan({
     remoteUrl: url || repoToUrl(repo), branch, env: sshEnv(sshKeyPath), dataDir,

@@ -700,28 +700,36 @@ document.getElementById('cliSmokeAll').onclick = async () => {
   box.style.display = 'block';
   const summary = [];
   try {
-    for (let i = 0; i < targets.length; i++) {
-      const t = targets[i];
-      btn.textContent = `测试中 (${i + 1}/${targets.length})...`;
-      box.innerHTML = `<div class="banner"><div>正在测试第 ${i + 1} 个，共 ${targets.length} 个：<b>${esc(t.displayName || t.name)}</b>...</div></div>`;
-      const res = await fetch(apiUrl('/api/config/adapter/smoke'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: t.name }),
-      }).then(async r => ({ ok: r.ok, data: await r.json() })).catch(e => ({ ok: false, data: { error: e.message } }));
-      if (res.ok && res.data.result) {
-        const r = res.data.result;
-        summary.push(`${r.displayName}: ${r.label || (r.ok ? '通过' : '失败')}`);
-        if (res.data.doctor) {
-          state.doctor = res.data.doctor;
-          renderCliModalList();
-          render();
+    let nextIdx = 0;
+    let doneCount = 0;
+    const workers = Array.from({ length: Math.min(3, targets.length) }, async () => {
+      while (nextIdx < targets.length) {
+        const idx = nextIdx++;
+        const t = targets[idx];
+        btn.textContent = `测试中 (${doneCount}/${targets.length})...`;
+        box.innerHTML = `<div class="banner"><div>正在并行测试 ${targets.length} 个工具（已完成 ${doneCount}/${targets.length}），最新：<b>${esc(t.displayName || t.name)}</b>...</div></div>`;
+        const res = await fetch(apiUrl('/api/config/adapter/smoke'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: t.name }),
+        }).then(async r => ({ ok: r.ok, data: await r.json() })).catch(e => ({ ok: false, data: { error: e.message } }));
+        doneCount += 1;
+        if (res.ok && res.data.result) {
+          const r = res.data.result;
+          summary[idx] = `${r.displayName}: ${r.label || (r.ok ? '通过' : '失败')}`;
+          if (res.data.doctor) {
+            state.doctor = res.data.doctor;
+            renderCliModalList();
+            render();
+          }
+        } else {
+          summary[idx] = `${t.displayName || t.name}: 请求失败`;
         }
-      } else {
-        summary.push(`${t.displayName || t.name}: 请求失败`);
+        btn.textContent = `测试中 (${doneCount}/${targets.length})...`;
       }
-    }
-    box.innerHTML = `<div class="banner ok"><div>都测完了：${esc(summary.join(' · '))}</div></div>`;
+    });
+    await Promise.all(workers);
+    box.innerHTML = `<div class="banner ok"><div>都测完了：${esc(summary.filter(Boolean).join(' · '))}</div></div>`;
   } finally {
     btn.disabled = false;
     btn.textContent = '全部测试';

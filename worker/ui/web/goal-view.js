@@ -125,26 +125,117 @@ async function sendGoal() {
   readGoalRows();
   goal.error = goal.plan.tasks.some((t, i) => !t.off && !goal.sent.has(i) && !t.title) ? '有一条没写做什么' : '';
   if (goal.error) return renderGoal();
-  goal.state = 'sending';
-  renderGoal();
   const { tasks } = goal.plan;
-  try {
-    for (const [i, t] of tasks.entries()) {
-      if (t.off || goal.sent.has(i)) continue;
-      const dependsOn = t.after.map(n => goal.sent.get(n - 1)).filter(Boolean);
-      const out = await postJson('/api/tasks/add', { repo: goal.repo, title: t.title, assignee: t.role, note: t.note, dependsOn, idempotencyKey: `goal-${goal.job}-${i + 1}` });
-      goal.sent.set(i, out.id);
-      sentTasks.push({ id: out.id, repo: goal.repo, title: t.title, status: 'todo', assignee: t.role, doer: '', note: t.note, waits: dependsOn, sentAt: Date.now() });
-    }
-    const n = goal.sent.size;
-    Object.assign(goal, { state: 'idle', text: '', plan: null, sent: new Map() });
-    document.getElementById('newTaskModal').close();
-    showToast(`派出去 ${n} 条，进度在首页看`);
-  } catch (err) {
-    Object.assign(goal, { state: 'idle', error: goal.sent.size ? `前 ${goal.sent.size} 条已经派出去，后面的没派成：${err.message}` : err.message });
-    renderGoal();
+  const repo = goal.repo;
+  const jobId = goal.job;
+  const picked = [];
+  const origToBatch = new Map();
+  for (let i = 0; i < tasks.length; i += 1) {
+    const t = tasks[i];
+    if (t.off || goal.sent.has(i)) continue;
+    origToBatch.set(i, picked.length);
+    picked.push({ origIdx: i, t });
   }
+  if (!picked.length) return;
+  const payloadTasks = picked.map(({ origIdx, t }) => {
+    const dependsOn = [];
+    const afterIndices = [];
+    for (const n of t.after ?? []) {
+      const refIdx = Number(n) - 1;
+      if (goal.sent.has(refIdx)) dependsOn.push(goal.sent.get(refIdx));
+      else if (origToBatch.has(refIdx)) afterIndices.push(origToBatch.get(refIdx));
+    }
+    return {
+      title: t.title,
+      assignee: t.role,
+      note: t.note,
+      dependsOn,
+      afterIndices,
+      idempotencyKey: `goal-${jobId}-${origIdx + 1}`,
+    };
+  });
+
+  const batchTag = `goal-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const placeholders = picked.map(({ t }, bi) => ({
+    id: 0,
+    pendingId: `${batchTag}-${bi}`,
+    repo,
+    title: t.title,
+    status: 'todo',
+    assignee: t.role,
+    doer: '',
+    note: t.note,
+    waits: [],
+    sentAt: Date.now(),
+    sending: true,
+  }));
+  const pendingSet = new Set(placeholders.map(p => p.pendingId));
+  sentTasks.push(...placeholders);
+  document.getElementById('newTaskModal').close();
   state.tasks = withSentTasks(state.tasks);
   render();
-  refresh();
+  showToast(`正在派出 ${picked.length} 条…`);
+
+  try {
+    const res = await fetch('/api/tasks/add-batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repo, tasks: payloadTasks }),
+    });
+    if (res.status === 404) {
+      // Fallback for older servers that don't expose /api/tasks/add-batch yet.
+      sentTasks = sentTasks.filter(s => !pendingSet.has(s.pendingId));
+      state.tasks = withSentTasks(state.tasks);
+      render();
+      goal.state = 'sending';
+      for (const [bi, { origIdx, t }] of picked.entries()) {
+        const dependsOn = (t.after ?? []).map(n => goal.sent.get(Number(n) - 1)).filter(Boolean);
+        const out = await postJson('/api/tasks/add', { repo, title: t.title, assignee: t.role, note: t.note, dependsOn, idempotencyKey: `goal-${jobId}-${origIdx + 1}` });
+        goal.sent.set(origIdx, out.id);
+        sentTasks.push({ id: out.id, repo, title: t.title, status: 'todo', assignee: t.role, doer: '', note: t.note, waits: dependsOn, sentAt: Date.now(), sending: false });
+        void bi;
+      }
+      const n = goal.sent.size;
+      Object.assign(goal, { state: 'idle', text: '', plan: null, sent: new Map() });
+      showToast(`派出去 ${n} 条，进度在首页看`);
+      state.tasks = withSentTasks(state.tasks);
+      render();
+      refresh();
+      return;
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || '没派出去');
+    const returned = Array.isArray(data.tasks) ? data.tasks : [];
+    const byPending = new Map();
+    picked.forEach(({ t }, bi) => {
+      const got = returned[bi];
+      if (!got?.id) return;
+      byPending.set(placeholders[bi].pendingId, {
+        id: got.id,
+        repo,
+        title: t.title,
+        status: 'todo',
+        assignee: t.role,
+        doer: '',
+        note: t.note,
+        waits: (payloadTasks[bi].dependsOn ?? []).concat((payloadTasks[bi].afterIndices ?? []).map(idx => returned[idx]?.id).filter(Boolean)),
+        sentAt: Date.now(),
+        sending: false,
+      });
+    });
+    sentTasks = sentTasks.flatMap(s => (pendingSet.has(s.pendingId) ? (byPending.has(s.pendingId) ? [byPending.get(s.pendingId)] : []) : [s]));
+    Object.assign(goal, { state: 'idle', text: '', plan: null, sent: new Map() });
+    state.tasks = withSentTasks(state.tasks);
+    render();
+    showToast(data.warning ? `派出去 ${returned.length} 条。${data.warning}` : `派出去 ${returned.length} 条，进度在首页看`, data.warning ? 'warn' : 'ok');
+    refresh();
+  } catch (err) {
+    sentTasks = sentTasks.filter(s => !pendingSet.has(s.pendingId));
+    state.tasks = withSentTasks(state.tasks);
+    render();
+    Object.assign(goal, { state: 'idle', error: goal.sent.size ? `前 ${goal.sent.size} 条已经派出去，后面的没派成：${err.message}` : err.message });
+    if (!document.getElementById('newTaskModal').open) document.getElementById('newTaskModal').showModal();
+    showTaskWay('goal');
+    renderGoal();
+  }
 }

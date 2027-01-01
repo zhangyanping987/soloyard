@@ -706,10 +706,26 @@ export async function handlePeerRoutes(req, res, url, route, {
       try {
         const peerCfg = await fetchPeerJson(runner, peer, '/api/config', 8000);
         const peerProjects = Array.isArray(peerCfg?.projects) ? peerCfg.projects : [];
-        const projResults = [];
-        for (const hubProj of sourceProjects) {
+        const projResults = await Promise.all(sourceProjects.map(async hubProj => {
           const existing = peerProjects.find(p => p.repo === hubProj.repo);
           const preservedRoles = Array.isArray(existing?.roles) ? existing.roles : [];
+          const expectedUrl = runner.codeStore?.urlOf?.(hubProj.repo);
+          const unchanged = Boolean(
+            body?.force !== true
+            && existing
+            && (existing.displayName ?? '') === (hubProj.displayName ?? '')
+            && (existing.branch ?? 'dev') === (hubProj.branch ?? 'dev')
+            && (existing.taskSource ?? 'markdown-plan') === (hubProj.taskSource ?? 'markdown-plan')
+            && (!expectedUrl || existing.url === expectedUrl)
+          );
+          if (unchanged) {
+            return {
+              repo: hubProj.repo,
+              action: 'unchanged',
+              preservedRoles: preservedRoles.length,
+              ok: true,
+            };
+          }
           try {
             await shareStore(runner, port, hubProj.repo, peer.id);
             const r = await callPeerTransport(runner, peer, '/api/config/project', {
@@ -725,30 +741,32 @@ export async function handlePeerRoutes(req, res, url, route, {
             });
             const data = JSON.parse(r.bodyBuffer.toString('utf8') || '{}');
             if (r.status < 200 || r.status >= 300) {
-              projResults.push({
+              return {
                 repo: hubProj.repo,
                 action: existing ? 'updated' : 'created',
                 preservedRoles: preservedRoles.length,
                 ok: false,
                 error: data.error || `HTTP ${r.status}`,
-              });
-            } else {
-              projResults.push({
-                repo: hubProj.repo,
-                action: existing ? 'updated' : 'created',
-                preservedRoles: preservedRoles.length,
-                ok: true,
-              });
+              };
             }
+            return {
+              repo: hubProj.repo,
+              action: existing ? 'updated' : 'created',
+              preservedRoles: preservedRoles.length,
+              ok: true,
+            };
           } catch (err) {
-            projResults.push({
+            return {
               repo: hubProj.repo,
               action: existing ? 'updated' : 'created',
               preservedRoles: preservedRoles.length,
               ok: false,
               error: err?.message ?? '请求失败',
-            });
+            };
           }
+        }));
+        if (projResults.some(p => p.ok && p.action !== 'unchanged')) {
+          rereadAfterChange(runner, peer, broadcast);
         }
         return {
           peerId: peer.id,

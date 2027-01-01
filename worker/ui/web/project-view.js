@@ -198,7 +198,7 @@ function addRoleRow(role = null) {
 async function loadGhRepos(force = false) {
   if (!force && state.ghRepos !== null) return state.ghRepos;
   try {
-    const res = await fetch(apiUrl('/api/github-repos', state.projectTargetNode)).then(r => r.json());
+    const res = await fetchWithTimeout(apiUrl('/api/github-repos', state.projectTargetNode), {}, 15_000).then(r => r.json());
     state.ghRepos = res.available ? (res.repos ?? []) : [];
   } catch {
     state.ghRepos = [];
@@ -260,6 +260,28 @@ function updateGhSyncBox(isRemotePeer) {
   }
 }
 
+function paintGithubModal(st, isRemotePeer) {
+  document.getElementById('ghTitle').textContent = st.loggedIn ? 'GitHub' : '登录 GitHub';
+  const loggedPane = document.getElementById('ghLoggedInPane');
+  const loginPane = document.getElementById('ghLoginPane');
+  if (st.loggedIn) {
+    loggedPane.style.display = 'block';
+    loginPane.style.display = 'none';
+    document.getElementById('ghUsernameLabel').textContent = `@${st.username || 'unknown'}`;
+    document.getElementById('ghMethodLabel').textContent = ghMethodLabelText(st.method, st);
+    document.getElementById('ghBtnLogout').style.display = st.method === 'token' ? 'inline-flex' : 'none';
+    renderGhQuota();
+    loadGhQuota(realNode(state.activeNode), { force: true });
+  } else {
+    loggedPane.style.display = 'none';
+    loginPane.style.display = 'block';
+    updateGhSyncBox(isRemotePeer);
+    document.getElementById('ghDeviceSection').style.display = st.ghInstalled ? 'block' : 'none';
+    document.getElementById('ghDeviceBox').style.display = 'none';
+    document.getElementById('ghTokenDetails').open = !st.ghInstalled;
+  }
+}
+
 async function openGithubModal(reopenProject = false, { autoStart = false } = {}) {
   state.reopenProjectAfterGh = Boolean(reopenProject);
   showBoxError('ghError', '');
@@ -285,41 +307,30 @@ async function openGithubModal(reopenProject = false, { autoStart = false } = {}
     return;
   }
 
-  const st = await fetch(apiUrl('/api/github/status?refresh=1')).then(r => r.json()).catch(() => ({ ghInstalled: false, loggedIn: false }));
+  const cached = state.github ?? { ghInstalled: false, loggedIn: false };
+  paintGithubModal(cached, isRemotePeer);
+  const modal = document.getElementById('githubModal');
+  if (!modal.open) modal.showModal();
+
+  const st = await fetchWithTimeout(apiUrl('/api/github/status?refresh=1'), {}, 10_000).then(r => (r.ok ? r.json() : null)).catch(() => null);
+  if (!st) return;
   state.github = st;
   if (!isRemotePeer) state.localGithub = st;
   render();
-
-  document.getElementById('ghTitle').textContent = st.loggedIn ? 'GitHub' : '登录 GitHub';
-  const loggedPane = document.getElementById('ghLoggedInPane');
-  const loginPane = document.getElementById('ghLoginPane');
-  if (st.loggedIn) {
-    loggedPane.style.display = 'block';
-    loginPane.style.display = 'none';
-    document.getElementById('ghUsernameLabel').textContent = `@${st.username || 'unknown'}`;
-    document.getElementById('ghMethodLabel').textContent = ghMethodLabelText(st.method, st);
-    document.getElementById('ghBtnLogout').style.display = st.method === 'token' ? 'inline-flex' : 'none';
-    renderGhQuota();
-    loadGhQuota(realNode(state.activeNode), { force: true });
-  } else {
-    loggedPane.style.display = 'none';
-    loginPane.style.display = 'block';
-    updateGhSyncBox(isRemotePeer);
-    document.getElementById('ghDeviceSection').style.display = st.ghInstalled ? 'block' : 'none';
-    document.getElementById('ghDeviceBox').style.display = 'none';
-    document.getElementById('ghTokenDetails').open = !st.ghInstalled;
-  }
-  const modal = document.getElementById('githubModal');
-  if (!modal.open) modal.showModal();
+  if (modal.open) paintGithubModal(st, isRemotePeer);
 }
 
 async function onGithubLoginSuccess(username) {
   stopGhPoll();
   state.ghRepos = null;
-  await refresh({ includeGithub: true });
-  await loadGhRepos(true);
+  const nextGh = { ...(state.github ?? {}), loggedIn: true, username: username || state.github?.username || '' };
+  state.github = nextGh;
+  if (state.activeNode === 'local' || state.activeNode === 'ALL') state.localGithub = nextGh;
+  render();
   showToast(`GitHub 登录成功：@${username || ''}`);
   document.getElementById('githubModal').close();
+  refresh({ includeGithub: true });
+  loadGhRepos(true);
   if (state.reopenProjectAfterGh) {
     state.reopenProjectAfterGh = false;
     openProjectModal(null);
@@ -434,7 +445,11 @@ async function openProjectModal(repoToEdit = null, nodeId = null) {
     } else {
       pickWrap.style.display = 'flex';
       document.getElementById('ghRepoSearch').value = '';
-      document.getElementById('ghRepoList').innerHTML = '<div class="hint" style="padding:10px;">正在拉取 GitHub 仓库...</div>';
+      if (state.ghRepos !== null) {
+        renderRepoPickerList();
+      } else {
+        document.getElementById('ghRepoList').innerHTML = '<div class="hint" style="padding:10px;">正在拉取 GitHub 仓库...</div>';
+      }
       loadGhRepos(false).then(() => renderRepoPickerList());
     }
   }
@@ -508,8 +523,11 @@ document.getElementById('ghBtnLogout').onclick = async () => {
   if (!await askConfirm('退出 GitHub？', effect, { okText: '退出', danger: true })) return;
   await fetch(apiUrl('/api/github/logout'), { method: 'POST' });
   state.ghRepos = null;
-  await refresh({ includeGithub: true });
+  state.github = { ...(state.github ?? {}), loggedIn: false, username: '' };
+  if (state.activeNode === 'local' || state.activeNode === 'ALL') state.localGithub = state.github;
+  render();
   openGithubModal(false);
+  refresh({ includeGithub: true });
 };
 async function triggerGhDeviceLogin() {
   showBoxError('ghError', '');

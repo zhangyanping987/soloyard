@@ -2360,4 +2360,13 @@ Object.assign(window.FleetI18nEn.templates, {
   '刷新中...': 'Refreshing...',
   '已保存，但是{}': 'Saved, but {}',
   '#{} 正在提交，稍等一下': '#{} is submitting — please wait a moment',
+  '正在派出 {} 条…': 'Dispatching {} task(s)…',
+  '正在并行测试 {} 个工具（已完成 {}/{}），最新：': 'Testing {} tools in parallel ({}/{} done), latest: ',
+  '任务列表不能为空': 'Task list cannot be empty',
+  '现有岗位都只接点名的任务，有任务没点名，不会有人做': 'Existing roles only accept named tasks; unnamed tasks will stay queued',
+  '派出去 {} 条。{}': 'Dispatched {} task(s). {}',
+  '请填写目标仓库和至少一条任务': 'Please provide a repository and at least one task',
+  '单次最多派出 50 条任务': 'You can dispatch at most 50 tasks at once',
+  '第 {} 条任务缺少标题': 'Task {} is missing a title',
+  '批量派发任务失败': 'Failed to dispatch batch tasks',
 });

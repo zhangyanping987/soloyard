@@ -17,7 +17,8 @@ import { toEnglish } from '../worker/lib/lang.mjs';
 import { scanRecoveryWorkspaces } from '../worker/lib/maintenance.mjs';
 import { buildAutoStartSpec, buildWindowsScheduledTaskPs, chooseBestWindowsDataDir, resolveLiveDbusAddress, WIN_TASK_NAME } from '../worker/lib/platform.mjs';
 import { getRepoVersion, readPackageVersion } from '../worker/lib/upgrade.mjs';
-import { dispatchPlanTask, editPlanTask } from '../worker/lib/tasks-cli.mjs';
+import { dispatchPlanTask, dispatchPlanTasksBatch, editPlanTask } from '../worker/lib/tasks-cli.mjs';
+import { applyProjectUpsert } from '../worker/lib/config-store.mjs';
 import { FleetRunner } from '../worker/runner.mjs';
 import { createUiServer, summarizeAuditEntries } from '../worker/ui/server.mjs';
 
@@ -424,6 +425,129 @@ test('FleetRunner.upsertProject skips blocking evaluateRepo for existing healthy
     assert.equal(branchDone, false);
     pendingResolve();
     await branchPromise;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('dispatchPlanTasksBatch appends multiple tasks with intra-batch deps in one commit and deduplicates', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-batch-dispatch-'));
+  try {
+    const bareDir = path.join(tmp, 'remote.git');
+    const seedDir = path.join(tmp, 'seed');
+    const dataDir = path.join(tmp, 'data');
+    execFileSync('git', ['init', '--bare', '-b', 'dev', bareDir], { stdio: 'ignore' });
+    execFileSync('git', ['init', '-b', 'dev', seedDir], { stdio: 'ignore' });
+    fs.writeFileSync(path.join(seedDir, 'plan.md'), '# Plan\n\n| # | 任务 | 类型 | 状态 | 备注 |\n|---|---|---|---|---|\n');
+    execFileSync('git', ['-C', seedDir, 'add', 'plan.md'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', seedDir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-m', 'init'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', seedDir, 'remote', 'add', 'origin', `file://${bareDir}`], { stdio: 'ignore' });
+    execFileSync('git', ['-C', seedDir, 'push', '-q', 'origin', 'dev'], { stdio: 'ignore' });
+
+    const url = `file://${bareDir}`;
+    const res1 = await dispatchPlanTasksBatch({
+      repo: 'o/r',
+      url,
+      branch: 'dev',
+      dataDir,
+      tasks: [
+        { title: 'Step A', idempotencyKey: 'g-1' },
+        { title: 'Step B', afterIndices: [0], idempotencyKey: 'g-2' },
+        { title: 'Step C', afterIndices: [0, 1], idempotencyKey: 'g-3' },
+      ],
+    });
+    assert.equal(res1.ok, true);
+    assert.equal(res1.tasks.length, 3);
+    assert.deepEqual(res1.tasks.map(t => t.id), [1, 2, 3]);
+    assert.match(res1.tasks[1].row, /等 1/);
+    assert.match(res1.tasks[2].row, /等 1、2/);
+
+    // Verify only ONE new commit was pushed (init + 1 batch commit = 2 total)
+    const count = execFileSync('git', ['--git-dir', bareDir, 'rev-list', '--count', 'dev'], { encoding: 'utf8' }).trim();
+    assert.equal(count, '2');
+
+    // Re-running with same idempotencyKeys deduplicates without creating a third commit
+    const res2 = await dispatchPlanTasksBatch({
+      repo: 'o/r',
+      url,
+      branch: 'dev',
+      dataDir,
+      tasks: [
+        { title: 'Step A', idempotencyKey: 'g-1' },
+        { title: 'Step B', afterIndices: [0], idempotencyKey: 'g-2' },
+        { title: 'Step C', afterIndices: [0, 1], idempotencyKey: 'g-3' },
+      ],
+    });
+    assert.equal(res2.pushed, false);
+    assert.equal(res2.tasks.every(t => t.deduplicated), true);
+    const countAfter = execFileSync('git', ['--git-dir', bareDir, 'rev-list', '--count', 'dev'], { encoding: 'utf8' }).trim();
+    assert.equal(countAfter, '2');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('POST /api/peers/sync-projects skips unchanged projects and syncs changed ones', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-sync-skip-'));
+  try {
+    const upsertCalls = [];
+    const peerRunner = {
+      config: {
+        pc: 'worker-a',
+        ui: { accessToken: 'PEER_TOK' },
+        projects: [
+          { repo: 'org/same', displayName: 'Same', branch: 'dev', taskSource: 'markdown-plan', roles: [{ id: 'dev-1', cli: 'codex' }] },
+          { repo: 'org/changed', displayName: 'Old', branch: 'dev', taskSource: 'markdown-plan', roles: [{ id: 'art-1', cli: 'doubao' }] },
+        ],
+      },
+      dataDir: tmp,
+      runtimeDir: tmp,
+      getSanitizedConfig() { return { pc: 'worker-a', projects: this.config.projects }; },
+      upsertProject(input) {
+        upsertCalls.push(input.repo);
+        return applyProjectUpsert(this.config, input);
+      },
+      getSnapshot() { return { pc: 'worker-a', paused: false, triggerMode: 'direct', triggerState: 'IDLE', activeRuns: [], activeClaims: [], conflicts: [], tasks: [], projects: this.config.projects, doctor: null }; },
+    };
+    const peerUi = createUiServer({ runner: peerRunner, requireAuthForAll: true });
+    const peerAddr = await peerUi.listen(0, '127.0.0.1');
+
+    const hubRunner = {
+      config: {
+        pc: 'hub',
+        ui: {
+          accessToken: 'HUB_TOK',
+          peers: [{ id: 'worker-a', name: 'worker-a', url: `http://127.0.0.1:${peerAddr.port}`, token: 'PEER_TOK' }],
+        },
+        projects: [
+          { repo: 'org/same', displayName: 'Same', branch: 'dev', taskSource: 'markdown-plan', roles: [] },
+          { repo: 'org/changed', displayName: 'New Name', branch: 'main', taskSource: 'markdown-plan', roles: [] },
+        ],
+      },
+      dataDir: tmp,
+      runtimeDir: tmp,
+      getSnapshot() { return { pc: 'hub', paused: false, triggerMode: 'direct', triggerState: 'IDLE', activeRuns: [], activeClaims: [], conflicts: [], tasks: [], projects: this.config.projects, doctor: null }; },
+    };
+    const hubUi = createUiServer({ runner: hubRunner });
+    const hubAddr = await hubUi.listen(0, '127.0.0.1');
+
+    try {
+      const res = await fetch(`http://127.0.0.1:${hubAddr.port}/api/peers/sync-projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const body = await res.json();
+      assert.equal(res.status, 200);
+      assert.equal(body.peersOk, 1);
+      const byRepo = Object.fromEntries(body.results[0].projects.map(p => [p.repo, p]));
+      assert.equal(byRepo['org/same'].action, 'unchanged');
+      assert.equal(byRepo['org/changed'].action, 'updated');
+      assert.deepEqual(upsertCalls, ['org/changed']);
+    } finally {
+      await hubUi.close();
+      await peerUi.close();
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

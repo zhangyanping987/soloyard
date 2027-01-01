@@ -35,13 +35,32 @@ async function removeProjectFlow(repo, nodeId) {
       const failed = [];
       let freed = 0;
       let note = '';
-      for (const id of targets) {
+      const outcomes = await Promise.all(targets.map(async id => {
         try {
           const out = await postJson(apiUrl(`/api/config/project?repo=${encodeURIComponent(repo)}${clean ? '&clean=1' : ''}`, id), {}, 'DELETE');
-          freed += out.freedMb ?? 0;
-          note ||= out.note ?? '';
-        } catch (err) { failed.push(`${nodeName(id)}：${err.message}`); }
+          return { id, ok: true, out };
+        } catch (err) {
+          return { id, ok: false, err };
+        }
+      }));
+      for (const item of outcomes) {
+        if (item.ok) {
+          freed += item.out.freedMb ?? 0;
+          note ||= item.out.note ?? '';
+        } else {
+          failed.push(`${nodeName(item.id)}：${item.err.message}`);
+        }
       }
+      const removedIds = new Set(outcomes.filter(x => x.ok).map(x => x.id));
+      const dropRepo = list => (Array.isArray(list) ? list.filter(p => p.repo !== repo) : list);
+      if (removedIds.has('local') && state.localConfig) state.localConfig = { ...state.localConfig, projects: dropRepo(state.localConfig.projects) };
+      if (removedIds.has(state.activeNode) && state.config) state.config = { ...state.config, projects: dropRepo(state.config.projects) };
+      if (state.fleet?.nodes?.length) {
+        for (const n of state.fleet.nodes) {
+          if (removedIds.has(n.isLocal ? 'local' : n.id)) n.projects = dropRepo(n.projects);
+        }
+      }
+      render();
       if (failed.length) { refresh({ fresh: true }); throw new Error(`没有全部移除。${failed.join('；')}`); }
       return { freed, note };
     },

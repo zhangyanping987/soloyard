@@ -18,6 +18,11 @@ async function fetchFleetOverviewOnly({ fresh = false } = {}) {
     if (fleet && no >= fleetShown) {
       fleetShown = no;
       state.fleet = fleet;
+      if (typeof acctCache !== 'undefined') {
+        for (const n of fleet.nodes ?? []) {
+          if (n?.id && n.accounts?.clis) acctCache.set(n.id, n.accounts);
+        }
+      }
       if (state.activeNode === 'ALL') {
         state.tasks = withSentTasks(fleet.tasks ?? []);
       }
@@ -100,7 +105,10 @@ async function refresh({ includeGithub = false, fresh = false } = {}) {
     if (activeBundle.doctor) state.doctor = activeBundle.doctor;
     if (activeBundle.config) state.config = activeBundle.config;
     if (activeBundle.signin !== undefined) state.signin = activeBundle.signin;
-    if (activeBundle.accounts !== undefined) state.accounts = activeBundle.accounts;
+    if (activeBundle.accounts !== undefined) {
+      state.accounts = activeBundle.accounts;
+      if (typeof acctCache !== 'undefined' && activeBundle.accounts?.clis) acctCache.set('local', activeBundle.accounts);
+    }
     if (state.activeNode === 'local' || !state.fleet) {
       state.tasks = withSentTasks(activeBundle.tasks ?? []);
     }
@@ -111,7 +119,10 @@ async function refresh({ includeGithub = false, fresh = false } = {}) {
     if (activeBundle.doctor) state.doctor = activeBundle.doctor;
     if (activeBundle.config) state.config = activeBundle.config;
     if (activeBundle.signin !== undefined) state.signin = activeBundle.signin;
-    if (activeBundle.accounts !== undefined) state.accounts = activeBundle.accounts;
+    if (activeBundle.accounts !== undefined) {
+      state.accounts = activeBundle.accounts;
+      if (typeof acctCache !== 'undefined' && activeBundle.accounts?.clis) acctCache.set(targetNode, activeBundle.accounts);
+    }
     render();
   }
 

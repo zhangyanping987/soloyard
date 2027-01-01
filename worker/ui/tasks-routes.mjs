@@ -3,7 +3,7 @@ import { REVIEW_MODES, isGmRole } from '../lib/ai-review.mjs';
 import { explainGitError, gitExecAsync } from '../lib/git-engine.mjs';
 import { taskChanges } from '../lib/task-changes.mjs';
 import { matchesRole } from '../sources/markdown-plan.mjs';
-import { editPlanTask } from '../lib/tasks-cli.mjs';
+import { dispatchPlanTasksBatch, editPlanTask } from '../lib/tasks-cli.mjs';
 import { listFleetProjects, nudgePeers } from './peers-routes.mjs';
 
 const CHANGES_CACHE_MAX = 40;
@@ -227,6 +227,127 @@ export async function handleTaskRoutes(req, res, url, route, { runner, dataDir, 
       return reply(200, { ok: true, ...out, ...(warnings.length ? { warning: warnings.join('；') } : {}) });
     } catch (err) {
       return reply(400, { error: err?.message ?? '派发任务失败' });
+    }
+  }
+  if (route === '/api/tasks/add-batch' && req.method === 'POST') {
+    if (isWorkerNode) {
+      return reply(403, { error: '这台电脑只负责干活，派任务请到主控电脑的控制台' });
+    }
+    const body = await readJsonBody(req);
+    const repo = String(body?.repo ?? '').trim();
+    const rawTasks = Array.isArray(body?.tasks) ? body.tasks : [];
+    if (!repo || rawTasks.length === 0) {
+      return reply(400, { error: '请填写目标仓库和至少一条任务' });
+    }
+    if (rawTasks.length > 50) {
+      return reply(400, { error: '单次最多派出 50 条任务' });
+    }
+    const dispatchedBy = String(body?.dispatchedBy ?? body?.operator ?? '').trim();
+    const source = req.headers['x-af-source'] === 'mcp' ? 'mcp' : 'api';
+    if (/^lead:/i.test(dispatchedBy)) {
+      const scopeRepo = dispatchedBy.slice(5).trim();
+      const norm = s => s.toLowerCase().replace(/^https?:\/\/(?:www\.)?github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
+      if (!scopeRepo || norm(scopeRepo) !== norm(repo)) {
+        runner?._writeAudit?.({ event: 'task_dispatch_denied', source, dispatchedBy, repo, reason: 'lead_cross_repo' });
+        return reply(403, { error: '项目负责人仅可向本仓库下发任务' });
+      }
+    }
+    const proj = (runner?.config?.projects ?? []).find(p => p.repo === repo);
+    const defaultModeRaw = proj?.reviewPolicy?.defaultMode ?? runner.config?.reviewPolicy?.defaultMode ?? 'auto';
+    const defaultMode = defaultModeRaw === 'auto+batch' ? 'auto' : defaultModeRaw;
+    const fleet = await listFleetProjects(runner);
+    const placed = fleet.projects.filter(p => p.repo === repo);
+    const branch = String(body?.branch ?? placed[0]?.branch ?? 'dev').trim() || 'dev';
+    const roles = placed.flatMap(p => (p.roles ?? []).map(r => ({ ...r, nodeName: p.nodeName, nodeId: p.nodeId })));
+    const managers = roles.filter(isGmRole);
+    const warnings = [];
+    if (fleet.complete && roles.length === 0) {
+      warnings.push('还没有电脑接这个项目，任务会先放着，等加了岗位才有人做');
+    } else if (fleet.complete && rawTasks.some(t => !String(t?.assignee ?? '').trim()) && roles.every(r => r.onlyNamed)) {
+      warnings.push('现有岗位都只接点名的任务，有任务没点名，不会有人做');
+    }
+    const normalizedTasks = [];
+    for (let i = 0; i < rawTasks.length; i += 1) {
+      const item = rawTasks[i] ?? {};
+      const title = String(item.title ?? '').trim();
+      if (!title) return reply(400, { error: `第 ${i + 1} 条任务缺少标题` });
+      const rawMode = item.reviewMode ?? defaultMode;
+      const reviewMode = rawMode === 'auto+batch' ? 'auto' : rawMode;
+      if (!REVIEW_MODES.includes(reviewMode)) return reply(400, { error: '不支持这种验收方式' });
+      const assignee = String(item.assignee ?? '').trim();
+      const targetNode = String(item.targetNode ?? '').trim();
+      if (reviewMode === 'manager') {
+        if (fleet.complete && managers.length === 0) return reply(400, { error: '该项目没有总经理岗位，请选择其他验收方式' });
+        if (assignee && managers.some(r => matchesRole(assignee, [r.id, ...(r.aliases ?? [])]))) {
+          return reply(400, { error: '执行人不能验收自己的任务' });
+        }
+      }
+      if (fleet.complete && assignee && roles.length > 0 && !roles.some(r => matchesRole(assignee, [r.id, ...(r.aliases ?? [])]))) {
+        return reply(400, { error: `没有叫“${assignee}”的岗位，可选：${[...new Set(roles.map(r => r.id))].join('、')}` });
+      }
+      if (targetNode && !fleet.nodeNames.some(n => n.toLowerCase() === targetNode.toLowerCase())) {
+        return reply(400, { error: `没有叫“${targetNode}”的电脑，可选：${[...new Set(fleet.nodeNames)].join('、')}` });
+      }
+      normalizedTasks.push({
+        title,
+        assignee,
+        note: String(item.note ?? '').trim(),
+        dependsOn: item.dependsOn ?? [],
+        afterIndices: Array.isArray(item.afterIndices) ? item.afterIndices : [],
+        reviewMode,
+        model: String(item.model ?? '').trim(),
+        modelCli: String(item.modelCli ?? '').trim(),
+        effort: String(item.effort ?? '').trim(),
+        workPaths: Array.isArray(item.workPaths)
+          ? item.workPaths
+          : typeof item.workPaths === 'string' && item.workPaths.trim()
+            ? item.workPaths.split(/[,，\n]+/).map(s => s.trim()).filter(Boolean)
+            : [],
+        dependsAccepted: reviewMode === 'batch' || item.dependsAccepted === true,
+        parallelGroup: String(item.parallelGroup ?? '').trim(),
+        needs: item.needs ?? [],
+        slots: item.slots ?? [],
+        targetNode,
+        idempotencyKey: String(item.idempotencyKey ?? '').trim(),
+      });
+    }
+    try {
+      const out = await dispatchPlanTasksBatch({
+        repo,
+        url: proj?.url ?? runner?.codeUrl?.(repo) ?? null,
+        branch,
+        tasks: normalizedTasks,
+        dataDir: runner?.dataDir ?? dataDir ?? null,
+        sshKeyPath: proj?.sshKeyPath ?? null,
+        dryRun: Boolean(body?.dryRun),
+      });
+      if (!body?.dryRun) {
+        let anyNew = false;
+        for (let i = 0; i < out.tasks.length; i += 1) {
+          const entry = out.tasks[i];
+          const item = normalizedTasks[i];
+          runner?._writeAudit?.({
+            event: 'task_dispatch',
+            source,
+            dispatchedBy: dispatchedBy || 'manual',
+            ...(item.idempotencyKey ? { idempotencyKey: item.idempotencyKey } : {}),
+            ...(entry?.deduplicated ? { deduplicated: true } : {}),
+            repo,
+            task: entry?.id,
+            title: item.title,
+            assignee: item.assignee,
+            branch,
+          });
+          if (!entry?.deduplicated) anyNew = true;
+        }
+        if (anyNew) {
+          if (runner?.evaluateRepo) runner.evaluateRepo(repo).catch(() => {});
+          nudgePeers(runner, repo).catch(() => {});
+        }
+      }
+      return reply(200, { ok: true, ...out, ...(warnings.length ? { warning: warnings.join('；') } : {}) });
+    } catch (err) {
+      return reply(400, { error: err?.message ?? '批量派发任务失败' });
     }
   }
   return false;

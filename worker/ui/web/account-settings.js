@@ -11,6 +11,7 @@ function accountStatusBadge(acct) {
 
 // For tools that cannot report their quota: type in what the platform's own page shows.
 async function fillQuota(cli, accountId, nodeId = 'local', after = () => {}) {
+  let savedData = null;
   const value = await askText({
     title: `${cliLabel(cli)} 还剩多少额度`,
     hint: '打开这个平台自己的页面，看到多少就填多少。按比例算的填百分比，按积分算的填数字。留空保存就是清掉。',
@@ -25,11 +26,18 @@ async function fillQuota(cli, accountId, nodeId = 'local', after = () => {}) {
       if (res.status === 404) throw new Error('那台电脑的版本旧，先更新再填');
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || '没保存成功');
+      savedData = data;
     },
   });
   if (value === null) return;
   showToast(value ? '额度已保存' : '已清掉');
-  await after();
+  if (savedData?.accounts?.clis) {
+    acctCache.set(nodeId, savedData.accounts);
+    if (nodeId === 'local') state.accounts = savedData.accounts;
+    refreshAcctLists();
+  } else {
+    await after();
+  }
   refresh();
 }
 
@@ -52,9 +60,21 @@ document.getElementById('accountsRefreshBtn').onclick = async e => {
   btn.disabled = true;
   btn.textContent = '正在读...';
   const ids = onlineNodeIds();
-  const done = await Promise.all(ids.map(id => postJson(apiUrl('/api/accounts/refresh', id)).then(() => true, () => false)));
-  await refresh();
-  await openAccountsModal();
+  const done = await Promise.all(ids.map(async id => {
+    try {
+      const data = await postJson(apiUrl('/api/accounts/refresh', id));
+      if (data?.accounts?.clis) {
+        acctCache.set(id, data.accounts);
+        if (id === 'local') state.accounts = data.accounts;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }));
+  if (document.getElementById('accountsModal').open) renderAccountsOverview();
+  render();
+  refresh();
   btn.disabled = false;
   btn.textContent = '全部刷新额度';
   const old = ids.filter((_, i) => !done[i]);

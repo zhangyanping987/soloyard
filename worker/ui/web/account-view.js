@@ -155,7 +155,35 @@ function renderAccountWindow() {
       : '');
   body.querySelectorAll('[data-acct-do]').forEach(btn => { btn.onclick = () => doAccount(btn.dataset.acctDo); });
   const fo = document.getElementById('acctFailover');
-  if (fo) fo.onchange = () => accountStep('failover', () => postJson('/api/accounts/failover', { cli: c.name, autoFailover: fo.checked }));
+  if (fo) fo.onchange = () => optimisticAccountStep('failover', () => {
+    const prev = group ? group.autoFailover : undefined;
+    if (group) group.autoFailover = fo.checked;
+    return () => { if (group) group.autoFailover = prev; };
+  }, () => postJson('/api/accounts/failover', { cli: c.name, autoFailover: fo.checked }));
+}
+
+// Runs an account change optimistically in local cache and rolls back if the request fails.
+async function optimisticAccountStep(key, applyLocal, run, done = null) {
+  const at = acctOpen;
+  const rollback = applyLocal?.() ?? null;
+  Object.assign(at, { busy: '', note: '' });
+  showBoxError('acctError', '');
+  renderAccountWindow();
+  refreshAcctLists();
+  try {
+    const data = await run();
+    if (data?.accounts?.clis) {
+      acctCache.set(at.node, data.accounts);
+      if (at.node === 'local') state.accounts = data.accounts;
+    }
+    setNodeDoctor(at.node, data?.doctor);
+    at.note = done?.(data) ?? '';
+  } catch (err) {
+    rollback?.();
+    if (acctOpen === at) showBoxError('acctError', err.message, { cli: at.cli, node: at.node });
+  }
+  if (acctOpen === at) renderAccountWindow();
+  refreshAcctLists();
 }
 
 // Runs one request for the open account and shows whatever came back, here and on the page behind.
@@ -226,8 +254,25 @@ async function doAccount(key) {
     return k.ok ? { text: '能回话，但写不了文件，不适合写代码' } : { cls: 'bad', text: `没通过：${[k.conclusion, k.action].filter(Boolean).join('。')}` };
   });
   if (key === 'check') { await accountStep(key, () => postJson(path('/api/environment/self-check'), { names: [cli] })); return loadAccountWindow(); }
-  if (key === 'switch') return accountStep(key, () => postJson('/api/accounts/switch', { cli, accountId: id }), () => ({ cls: 'ok', text: '换好了，以后用这个账号' }));
-  if (key === 'toggle') return accountStep(key, () => postJson(path('/api/config/adapter/toggle'), { name: cli, disabled: !c.disabled }));
+  if (key === 'switch') return optimisticAccountStep(key, () => {
+    const prevAccts = acctCache.get(node) ? JSON.parse(JSON.stringify(acctCache.get(node))) : null;
+    const grp = acctCache.get(node)?.clis?.find(g => g.cli === cli);
+    if (grp) {
+      grp.activeAccountId = id;
+      for (const x of grp.accounts ?? []) x.isActive = x.id === id;
+    }
+    return () => {
+      if (prevAccts) {
+        acctCache.set(node, prevAccts);
+        if (node === 'local') state.accounts = prevAccts;
+      }
+    };
+  }, () => postJson('/api/accounts/switch', { cli, accountId: id }), () => ({ cls: 'ok', text: '换好了，以后用这个账号' }));
+  if (key === 'toggle') return optimisticAccountStep(key, () => {
+    const prevDisabled = c.disabled;
+    c.disabled = !prevDisabled;
+    return () => { c.disabled = prevDisabled; };
+  }, () => postJson(path('/api/config/adapter/toggle'), { name: cli, disabled: !c.disabled }));
   if (key === 'signin') return openSigninPage();
   if (key === 'login') {
     if (c.protocol === 'webhook') return openGrokBotModal(node, c);
