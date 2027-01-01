@@ -55,7 +55,7 @@ export function parseDiff(text) {
   return files;
 }
 
-export async function taskChanges(mirror, { id, branch = 'dev', sshKeyPath = null } = {}) {
+export async function taskChanges(mirror, { id, branch = 'dev', sshKeyPath = null, status = '' } = {}) {
   const tip = `refs/remotes/origin/${branch}`;
   const diff = (from, to) => gitExecAsync(mirror, ['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', '-M', from, to, '--', '.', ...LIST]);
   // A merge holds everything of a round, also what the AI committed by itself. Work handed in by hand has no merge.
@@ -66,10 +66,13 @@ export async function taskChanges(mirror, { id, branch = 'dev', sshKeyPath = nul
   if (!commits.length) commits = await find();
   let text = '';
   let merged = true;
-  // Refused work that is newer than what got in is the round people are asking about.
+  // Refused/open work that is newer than what got in is the round people are asking about.
+  // Completed tasks are already merged into origin/<branch>, so skip the slow remote fetchSubmitted call.
   const time = async ref => Number(await gitExecAsync(mirror, ['log', '-1', '--format=%ct', ref]));
   let ref = '';
-  try { ref = await fetchSubmitted(mirror, id, { sshKeyPath }); } catch (err) { if (!commits.length) throw err; }
+  if (!(commits.length && status === 'done')) {
+    try { ref = await fetchSubmitted(mirror, id, { sshKeyPath }); } catch (err) { if (!commits.length) throw err; }
+  }
   if (ref && commits.length && await time(ref) <= await time(commits[0])) ref = '';
   if (ref) {
     merged = false;

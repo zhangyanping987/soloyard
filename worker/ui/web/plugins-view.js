@@ -20,10 +20,22 @@ window.FleetPlugins = (() => {
     // picks: `${id}:${key}` -> what the person set, only while it differs from what is on
 
     const call = async (path, body) => {
-      const res = await fetch(url(path), body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
-      const out = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(res.status === 404 ? '这台电脑的版本太旧，先更新它' : out.error || '没成功，再试一次');
-      return out;
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), body ? 60_000 : 12_000);
+      try {
+        const res = await fetch(url(path), {
+          ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+          signal: ac.signal,
+        });
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(res.status === 404 ? '这台电脑的版本太旧，先更新它' : out.error || '没成功，再试一次');
+        return out;
+      } catch (err) {
+        if (err?.name === 'AbortError') throw new Error('请求超时，请点重试');
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
     };
     const isOn = (p, key) => (key === 'work' ? p.agreed : key === 'install' ? false : p.agreed && p.on[key]);
     const installing = p => data.installing === p.id || data.waiting.includes(p.id);
@@ -106,7 +118,13 @@ window.FleetPlugins = (() => {
 
     function render() {
       if (!box.isConnected) return clearTimeout(timer);
-      if (!data) { box.innerHTML = error ? `<div class="hint" style="color:var(--bad);">${esc(error)}</div>` : '<div class="hint">正在读取...</div>'; return undefined; }
+      if (!data) {
+        box.innerHTML = error
+          ? `<div class="hint" style="color:var(--bad);">${esc(error)} <button type="button" class="sm" data-pl-retry>再试一次</button></div>`
+          : '<div class="hint">正在读取...</div>';
+        box.querySelector('[data-pl-retry]')?.addEventListener('click', () => { error = ''; render(); load(); });
+        return undefined;
+      }
       const near = data.plugins.filter(p => p.app || p.installed || p.source === 'mine');
       const rest = data.plugins.filter(p => !near.includes(p));
       const n = picks.size;

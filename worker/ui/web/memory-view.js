@@ -2,22 +2,40 @@
 window.FleetMemory = (() => {
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const DID = { edit: '改了', confirm: '确认', archive: '停用', restore: '重新启用' };
+  const memCache = new Map();
 
   function mount(box, { repo, branch = 'dev', toast = () => {}, onChange = () => {} }) {
-    let mem = null;
+    const cacheKey = `${repo}@${branch}`;
+    let mem = memCache.get(cacheKey) ?? null;
     let error = '';
     let busy = false;
     let editing = null; // a record's id, or 'new'
 
     const call = async (path, body) => {
-      const res = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
-      const out = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(out.error || '没成功，再试一次');
-      return out;
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 15_000);
+      try {
+        const res = await fetch(path, {
+          ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+          signal: ac.signal,
+        });
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(out.error || '没成功，再试一次');
+        return out;
+      } catch (err) {
+        if (err?.name === 'AbortError') throw new Error('请求超时，请点重试');
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
     };
 
     async function load() {
-      try { mem = await call(`/api/memory?${new URLSearchParams({ repo, branch })}`); error = ''; } catch (err) { error = err.message; }
+      try {
+        mem = await call(`/api/memory?${new URLSearchParams({ repo, branch })}`);
+        memCache.set(cacheKey, mem);
+        error = '';
+      } catch (err) { error = err.message; }
       render();
     }
 
@@ -26,6 +44,7 @@ window.FleetMemory = (() => {
       render(true);
       try {
         mem = await call('/api/memory/change', { repo, branch, ...change });
+        memCache.set(cacheKey, mem);
         error = '';
         editing = null;
         toast(done);

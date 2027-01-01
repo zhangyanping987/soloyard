@@ -858,46 +858,74 @@ async function openTask(repo, id, pick = null) {
   dBody.scrollTop = 0;
   if (!rid) return;
 
-  // The log may sit on another computer, so it is filled in once it arrives.
+  // The log may sit on another computer; paint cached completed runs instantly and guard live fetches with timeout.
   const token = `${repo}#${id}#${Date.now()}`;
   drawer.dataset.task = token;
-  lr = await fetch(apiUrl(`/api/logs/${encodeURIComponent(rid)}`, nodeId)).then(r => (r.ok ? r.json() : {})).catch(() => ({}));
-  if (!drawer.open || drawer.dataset.task !== token) return;
-  const ev = lr.envelope;
-  if (ev) {
-    const execEl = document.getElementById('dExecMeta');
-    if (execEl) execEl.innerHTML = renderTaskExecMetaHtml(t, { liveRuns, envelope: ev });
+  const logCacheKey = `${nodeId}:${rid}`;
+
+  const paintRunRecord = data => {
+    if (!drawer.open || drawer.dataset.task !== token) return;
+    const ev = data?.envelope;
+    if (ev) {
+      const execEl = document.getElementById('dExecMeta');
+      if (execEl) execEl.innerHTML = renderTaskExecMetaHtml(t, { liveRuns, envelope: ev });
+    }
+    const testChip = ev?.localTestExitCode === 0
+      ? '<span class="pill ok">测试通过 ✓</span>'
+      : ev?.localTestExitCode == null
+        ? '<span class="pill">无测试</span>'
+        : '<span class="pill bad">测试未通过 ✕</span>';
+    const liveHtml = !ev ? renderLiveProgressHtml(findActiveRunForTask(repo, id, rid)) : '';
+    document.getElementById('dRun').innerHTML = ev
+      ? `<div class="banner"><div><div class="run-metrics"><span class="pill">${esc(`改了 ${ev.filesChanged} 个文件`)}</span>${testChip}</div>` +
+        (ev.summary && ev.summary !== ev.headline ? `<details style="margin-top:6px;"><summary>AI 汇报</summary><div style="white-space:pre-wrap;">${esc(ev.summary)}</div></details>` : '') +
+        renderEvidenceBundleHtml(ev.evidence) +
+        (ev.risks?.length ? `<div class="hint" style="margin-top:6px;color:var(--warn);">风险：${esc(ev.risks.join('；'))}</div>` : '') + `</div></div>`
+      : (liveHtml || (t.status === 'running' ? '<div class="hint">正在做，做完这里会有说明</div>' : `<div class="hint">这次的记录在 ${esc(nodeName(nodeId))} 上没找到，可能已经清理掉了</div>`));
+    const artsEl = document.getElementById('dArts');
+    const arts = ev?.artifacts ?? [];
+    if (artsEl && arts.length) {
+      artsEl.innerHTML = `<div class="hint">${canAccept ? '勾选要留用的图，再点验收通过' : '这次交的图'}</div><div class="art-grid">${
+        arts.map(a => {
+          const p = typeof a === 'string' ? a : a.path;
+          const src = apiUrl(`/api/artifact?repo=${encodeURIComponent(t.repo)}&path=${encodeURIComponent(p)}`, nodeId);
+          return `<label><img src="${src}" alt="${esc(p)}" /><span>${canAccept ? `<input type="checkbox" class="art-check" value="${esc(p)}" /> ` : ''}${esc(p.split('/').pop())}</span></label>`;
+        }).join('')
+      }</div>`;
+    }
+    if (data?.log) {
+      document.getElementById('dLog').innerHTML = `<details><summary>运行日志</summary><div style="margin:8px 0;"><button type="button" class="sm" id="btnCopyDrawerLog">复制日志</button></div><pre>${esc(data.log)}</pre></details>`;
+      document.getElementById('btnCopyDrawerLog').onclick = async () => {
+        const ok = await copyCmd(data.log);
+        showToast(ok ? '已复制' : '复制失败', ok ? 'ok' : 'warn');
+      };
+    }
+  };
+
+  if (runLogCache.has(logCacheKey)) {
+    paintRunRecord(runLogCache.get(logCacheKey));
+    return;
   }
-  const testChip = ev?.localTestExitCode === 0
-    ? '<span class="pill ok">测试通过 ✓</span>'
-    : ev?.localTestExitCode == null
-      ? '<span class="pill">无测试</span>'
-      : '<span class="pill bad">测试未通过 ✕</span>';
-  const liveHtml = !ev ? renderLiveProgressHtml(findActiveRunForTask(repo, id, rid)) : '';
-  document.getElementById('dRun').innerHTML = ev
-    ? `<div class="banner"><div><div class="run-metrics"><span class="pill">${esc(`改了 ${ev.filesChanged} 个文件`)}</span>${testChip}</div>` +
-      (ev.summary && ev.summary !== ev.headline ? `<details style="margin-top:6px;"><summary>AI 汇报</summary><div style="white-space:pre-wrap;">${esc(ev.summary)}</div></details>` : '') +
-      renderEvidenceBundleHtml(ev.evidence) +
-      (ev.risks?.length ? `<div class="hint" style="margin-top:6px;color:var(--warn);">风险：${esc(ev.risks.join('；'))}</div>` : '') + `</div></div>`
-    : (liveHtml || (t.status === 'running' ? '<div class="hint">正在做，做完这里会有说明</div>' : `<div class="hint">这次的记录在 ${esc(nodeName(nodeId))} 上没找到，可能已经清理掉了</div>`));
-  const artsEl = document.getElementById('dArts');
-  const arts = ev?.artifacts ?? [];
-  if (artsEl && arts.length) {
-    artsEl.innerHTML = `<div class="hint">${canAccept ? '勾选要留用的图，再点验收通过' : '这次交的图'}</div><div class="art-grid">${
-      arts.map(a => {
-        const p = typeof a === 'string' ? a : a.path;
-        const src = apiUrl(`/api/artifact?repo=${encodeURIComponent(t.repo)}&path=${encodeURIComponent(p)}`, nodeId);
-        return `<label><img src="${src}" alt="${esc(p)}" /><span>${canAccept ? `<input type="checkbox" class="art-check" value="${esc(p)}" /> ` : ''}${esc(p.split('/').pop())}</span></label>`;
-      }).join('')
-    }</div>`;
-  }
-  if (lr.log) {
-    document.getElementById('dLog').innerHTML = `<details><summary>运行日志</summary><div style="margin:8px 0;"><button type="button" class="sm" id="btnCopyDrawerLog">复制日志</button></div><pre>${esc(lr.log)}</pre></details>`;
-    document.getElementById('btnCopyDrawerLog').onclick = async () => {
-      const ok = await copyCmd(lr.log);
-      showToast(ok ? '已复制' : '复制失败', ok ? 'ok' : 'warn');
-    };
-  }
+
+  const fetchRunLog = async () => {
+    try {
+      const res = await fetchWithTimeout(apiUrl(`/api/logs/${encodeURIComponent(rid)}`, nodeId), {}, 12_000);
+      lr = res.ok ? await res.json().catch(() => ({})) : {};
+      if (lr?.envelope) lruSet(runLogCache, logCacheKey, lr, 60);
+      paintRunRecord(lr);
+    } catch {
+      if (!drawer.open || drawer.dataset.task !== token) return;
+      const dRunEl = document.getElementById('dRun');
+      if (dRunEl && !dRunEl.querySelector('[data-live-progress]')) {
+        dRunEl.innerHTML = '<div class="hint">拉取执行记录超时 <button type="button" class="sm" data-retry-log>重试</button></div>';
+        dRunEl.querySelector('[data-retry-log]')?.addEventListener('click', () => {
+          dRunEl.innerHTML = '<div class="hint">读取执行记录…</div>';
+          fetchRunLog();
+        });
+      }
+    }
+  };
+  await fetchRunLog();
 }
 
 // --- New Task Dispatch Modal ---

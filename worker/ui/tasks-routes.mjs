@@ -1,10 +1,24 @@
 import path from 'node:path';
 import { REVIEW_MODES, isGmRole } from '../lib/ai-review.mjs';
-import { explainGitError } from '../lib/git-engine.mjs';
+import { explainGitError, gitExecAsync } from '../lib/git-engine.mjs';
 import { taskChanges } from '../lib/task-changes.mjs';
 import { matchesRole } from '../sources/markdown-plan.mjs';
 import { editPlanTask } from '../lib/tasks-cli.mjs';
 import { listFleetProjects, nudgePeers } from './peers-routes.mjs';
+
+const CHANGES_CACHE_MAX = 40;
+const CHANGES_TTL_ACTIVE_MS = 30_000;
+const CHANGES_TTL_DONE_MS = 10 * 60_000;
+const changesCache = new Map();
+
+function cacheSet(map, key, value, maxSize) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    map.delete(oldest);
+  }
+}
 
 export async function handleTaskRoutes(req, res, url, route, { runner, dataDir, isWorkerNode, dispatchTaskFn, reviewTaskFn, editTaskFn = editPlanTask, sendJson, readJsonBody }) {
   const reply = (status, data) => { sendJson(res, status, data); return true; };
@@ -85,11 +99,24 @@ export async function handleTaskRoutes(req, res, url, route, { runner, dataDir, 
     const proj = (runner?.config?.projects ?? []).find(p => p.repo === url.searchParams.get('repo'));
     const id = Number(url.searchParams.get('task'));
     if (!proj || !Number.isInteger(id) || id <= 0) return reply(404, { error: '这台电脑没接这个项目' });
+    const branch = proj.branch ?? 'dev';
     const mirror = path.join(runner.mirrorsDir, `${proj.repo.replace(/[^a-zA-Z0-9._-]/g, '_')}.git`);
+    const snapTask = (runner.getSnapshot?.().tasks ?? []).find(t => t.repo === proj.repo && Number(t.id) === id);
+    const status = String(url.searchParams.get('status') || snapTask?.status || '').trim();
+    const fresh = url.searchParams.get('fresh') === '1';
     try {
-      return reply(200, await taskChanges(mirror, { id, branch: proj.branch ?? 'dev', sshKeyPath: proj.sshKeyPath ?? null }));
+      const tipSha = await gitExecAsync(mirror, ['rev-parse', `refs/remotes/origin/${branch}`]).then(s => s.trim()).catch(() => '');
+      const cacheKey = `${proj.repo}#${id}:${status}:${tipSha}`;
+      const ttl = status === 'done' ? CHANGES_TTL_DONE_MS : CHANGES_TTL_ACTIVE_MS;
+      if (!fresh && changesCache.has(cacheKey)) {
+        const hit = changesCache.get(cacheKey);
+        if (Date.now() - hit.at < ttl) return reply(200, hit.data);
+      }
+      const data = await taskChanges(mirror, { id, branch, sshKeyPath: proj.sshKeyPath ?? null, status });
+      cacheSet(changesCache, cacheKey, { data, at: Date.now() }, CHANGES_CACHE_MAX);
+      return reply(200, data);
     } catch (err) {
-      return reply(400, { error: explainGitError(err, { repo: proj.repo, branch: proj.branch ?? 'dev', url: proj.url ?? runner?.codeUrl?.(proj.repo) }) });
+      return reply(400, { error: explainGitError(err, { repo: proj.repo, branch, url: proj.url ?? runner?.codeUrl?.(proj.repo) }) });
     }
   }
 

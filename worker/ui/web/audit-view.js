@@ -85,14 +85,16 @@ async function openAuditModal() {
   if (!modal || !wrap) return;
   if (!modal.open) modal.showModal();
   document.getElementById('auditHint').textContent = `${nodeName('local')} 最近 150 条，只能看不能改。${hasPeers() ? '别的电脑的记录要到那台上看。' : ''}`;
-  wrap.innerHTML = '<div class="hint" style="padding:14px;">正在读取...</div>';
+  if (auditCache.length > 0) renderAuditTable();
+  else wrap.innerHTML = '<div class="hint" style="padding:14px;">正在读取...</div>';
   try {
-    const res = await fetch('/api/audit?limit=150').then(async r => ({ ok: r.ok, data: await r.json() }));
+    const res = await fetchWithTimeout('/api/audit?limit=150', {}, 10_000).then(async r => ({ ok: r.ok, data: await r.json() }));
     if (!res.ok) { wrap.innerHTML = `<div class="hint" style="padding:14px;color:var(--bad);">读取失败：${esc(res.data.error || '未知错误')}</div>`; return; }
     auditCache = res.data.entries || [];
     renderAuditTable();
   } catch (err) {
-    wrap.innerHTML = `<div class="hint" style="padding:14px;color:var(--bad);">读取失败：${esc(err.message)}</div>`;
+    if (!auditCache.length) wrap.innerHTML = `<div class="hint" style="padding:14px;color:var(--bad);">读取失败：${esc(err.message)}</div>`;
+    else showToast(err.message, 'warn');
   }
 }
 

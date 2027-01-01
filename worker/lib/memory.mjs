@@ -2,7 +2,9 @@
 // the same thing. An AI may propose a line; only a person or the lead makes it count. Workers cannot change the
 // file: the merge gate protects .agent-fleet/.
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { scrub } from './feedback.mjs';
+import { gitExecAsync } from './git-engine.mjs';
 import { editRepoFile, readRepoFile } from './tasks-cli.mjs';
 
 export const MEMORY_FILE = '.agent-fleet/memory.json';
@@ -90,6 +92,26 @@ export function memoryPrompt(mem, { max = PROMPT_CHARS } = {}) {
     ...lines,
     left ? `还有 ${left} 条较早的在 ${MEMORY_FILE}，只看 status 是 active 的。` : '',
   ].filter(Boolean).join('\n');
+}
+
+export async function readLocalMirrorMemory(mirrorPath, branch = 'dev') {
+  if (!mirrorPath || !fs.existsSync(mirrorPath)) return null;
+  for (const ref of [`refs/remotes/origin/${branch}`, 'HEAD']) {
+    try {
+      const stdout = await gitExecAsync(mirrorPath, ['show', `${ref}:${MEMORY_FILE}`]);
+      return parseMemory(stdout);
+    } catch (err) {
+      const msg = `${err?.stderr ?? ''} ${err?.message ?? ''}`;
+      if (/does not exist in|exists on disk, but not in/i.test(msg)) {
+        return parseMemory('');
+      }
+      if (/unknown revision|bad revision|ambiguous argument|invalid object name/i.test(msg)) {
+        continue;
+      }
+      return null;
+    }
+  }
+  return null;
 }
 
 export async function loadMemory({ repo, url = null, branch = 'dev', sshKeyPath = null }) {

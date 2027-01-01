@@ -2345,4 +2345,7 @@ Object.assign(window.FleetI18nEn.templates, {
   '正在同步 {}...': 'Syncing {}...',
   '切换失败：连不上 {}': 'Switch failed: cannot reach {}',
   '每天': 'Daily',
+  '请求超时，请点重试': 'Request timed out — please retry',
+  '拉取执行记录超时': 'Loading run record timed out',
+  '重试': 'Retry',
 });

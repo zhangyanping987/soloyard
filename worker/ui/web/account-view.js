@@ -71,7 +71,7 @@ async function loadAccountWindow() {
   clearTimeout(acctPollTimer);
   const at = acctOpen;
   if (!at || !document.getElementById('acctModal').open) return;
-  const get = p => fetch(apiUrl(p, at.node)).then(r => (r.ok ? r.json() : null)).catch(() => null);
+  const get = p => fetchWithTimeout(apiUrl(p, at.node), {}, 10_000).then(r => (r.ok ? r.json() : null)).catch(() => null);
   const [accounts, env] = await Promise.all([get('/api/accounts'), get('/api/environment')]);
   if (accounts) acctCache.set(at.node, accounts);
   if (env) acctEnv.set(at.node, env);
@@ -249,7 +249,7 @@ async function openAccountsModal(focusCli = null, explicitNode = null) {
   if (!modal.open) modal.showModal();
   renderAccountsOverview();
   await Promise.all(onlineNodeIds().map(async id => {
-    const data = await fetch(apiUrl('/api/accounts', id)).then(r => (r.ok ? r.json() : null)).catch(() => null);
+    const data = await fetchWithTimeout(apiUrl('/api/accounts', id), {}, 10_000).then(r => (r.ok ? r.json() : null)).catch(() => null);
     if (!data) return;
     acctCache.set(id, data);
     if (id === 'local') state.accounts = data;

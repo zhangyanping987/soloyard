@@ -78,6 +78,8 @@ window.FleetStats = (() => {
       '</div></details>';
   }
 
+  const statsCache = new Map();
+
   function mount(box, { names = {}, pro = false, repo = '', onOpen = () => {} } = {}) {
     const f = { by: 'cli', days: '30', repo, cli: '', role: '', pc: '', model: '' };
     let data = null;
@@ -88,16 +90,30 @@ window.FleetStats = (() => {
 
     async function load(fresh = false) {
       const mine = ++seq;
+      const baseQ = new URLSearchParams({ ...f }).toString();
+      if (!fresh && statsCache.has(baseQ)) {
+        data = statsCache.get(baseQ);
+        error = '';
+        render();
+      }
       box.classList.add('loading');
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 15_000);
       try {
         const q = new URLSearchParams({ ...f, ...(fresh ? { fresh: '1' } : {}) });
-        const res = await fetch(`/api/stats?${q}`);
+        const res = await fetch(`/api/stats?${q}`, { signal: ac.signal });
         const out = await res.json();
         if (mine !== seq) return;
         if (!res.ok) throw new Error(out.error || '没读到');
         data = out;
+        statsCache.set(baseQ, out);
         error = '';
-      } catch (err) { if (mine !== seq) return; error = err.message; }
+      } catch (err) {
+        if (mine !== seq) return;
+        error = err?.name === 'AbortError' ? '请求超时，请点重试' : err.message;
+      } finally {
+        clearTimeout(timer);
+      }
       box.classList.remove('loading');
       render();
     }
@@ -123,7 +139,7 @@ window.FleetStats = (() => {
       const filters = `<div class="stat-filters"><div class="seg" role="group" aria-label="怎么分组">${['cli', 'role', 'repo', ...(pro ? ['pc', 'model'] : [])].map(k => `<button type="button" data-stat-by="${k}" class="${f.by === k ? 'active' : ''}" aria-pressed="${f.by === k}">按${/^[A-Z]/.test(BY[k]) ? ' ' : ''}${BY[k]}</button>`).join('')}</div>` +
         `<select data-stat="days" aria-label="时间">${DAYS.map(([v, t]) => `<option value="${v}" ${f.days === v ? 'selected' : ''}>${t}</option>`).join('')}</select>` +
         `${pickList('repo', '全部项目')}${pickList('cli', '全部 AI')}${pickList('role', '全部岗位')}${pro ? pickList('pc', tr('全部电脑', 'All devices')) : ''}${pro ? pickList('model', '全部模型') : ''}<button type="button" class="sm" data-stat-fresh>刷新</button></div>`;
-      if (!data) { box.innerHTML = filters + (error ? `<div class="hint" style="color:var(--bad);">没读到：${esc(error)}</div>` : '<div class="hint">正在向各台电脑要记录...</div>'); bind(); return; }
+      if (!data) { box.innerHTML = filters + (error ? `<div class="hint" style="color:var(--bad);">没读到：${esc(error)} <button type="button" class="sm" data-stat-fresh>再试一次</button></div>` : '<div class="hint">正在向各台电脑要记录...</div>'); bind(); return; }
       const missing = data.missing.length ? `<div class="hint">${esc(data.missing.map(m => m.name).join('、'))} ${data.missing.every(m => m.old) ? '还是旧版本' : '现在连不上'}，中途失败重来的次数会漏掉，交上来的任务不受影响。</div>` : '';
       const table = data.rows.length ? `<table class="stat-table"><thead><tr><th>${BY[f.by]}</th><th>任务</th><th>一次通过</th><th>返工</th><th>平均用时</th><th class="stat-wide">花费</th></tr></thead><tbody>${data.rows.map(r => {
         const on = open === r.key;
@@ -149,9 +165,11 @@ window.FleetStats = (() => {
     async function loadReports() {
       const listEl = box.querySelector('#statReportList');
       if (!listEl) return;
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 15_000);
       try {
         const q = f.repo ? `?repo=${encodeURIComponent(f.repo)}` : '';
-        const res = await fetch(`/api/reports/batch${q}`);
+        const res = await fetch(`/api/reports/batch${q}`, { signal: ac.signal });
         if (!res.ok) { listEl.textContent = tr('暂无整批汇报', 'No batch reports yet'); return; }
         const json = await res.json();
         const reports = json.reports ?? [];
@@ -172,6 +190,8 @@ window.FleetStats = (() => {
         });
       } catch {
         listEl.textContent = tr('暂无整批汇报', 'No batch reports yet');
+      } finally {
+        clearTimeout(timer);
       }
     }
 

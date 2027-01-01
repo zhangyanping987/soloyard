@@ -69,6 +69,31 @@ function apiUrl(subPath, targetNode = state.activeNode) {
 const QUICK_ROLES = ['dev-1', '开发工程师1', '开发工程师2', '美术', '测试'];
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+
+const runLogCache = new Map();
+const changesCache = new Map();
+
+function lruSet(map, key, value, maxSize) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    map.delete(oldest);
+  }
+}
+
+async function fetchWithTimeout(url, opts = {}, timeoutMs = 12_000) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...opts, signal: opts.signal || ac.signal });
+  } catch (err) {
+    if (err?.name === 'AbortError') throw new Error('请求超时，请点重试');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 async function copyCmd(cmd) {
   const text = window.FleetI18n?.forCopy?.(String(cmd ?? '')) ?? String(cmd ?? '');
   try {

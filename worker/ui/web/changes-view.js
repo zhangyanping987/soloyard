@@ -17,46 +17,68 @@ function changesHtml(t, data) {
     (notes.length ? `<div class="review-actions" style="margin-top:8px;"><button type="button" class="primary" data-chg-send="1">按这 ${notes.length} 条意见打回返工</button></div>` : '');
 }
 
-async function showChanges(t, box) {
+async function showChanges(t, box, { fresh = false } = {}) {
   const key = `${t.repo}#${t.id}`;
+  const cacheKey = `${key}:${t.status || ''}:${t.claim?.sha || ''}:${(t.note || '').length}`;
+  // Prefer local Hub mirror whenever this machine configures the repo (avoids 500KB internet relay transfers).
+  const hasLocalRepo = (state.localConfig?.projects ?? []).some(p => p.repo === t.repo);
+  const targetNode = hasLocalRepo ? 'local' : taskNode(t);
+
+  const renderWithData = data => {
+    const draw = () => { box.innerHTML = changesHtml(t, data); };
+    draw();
+    box.onclick = async e => {
+      const drop = e.target.closest('[data-chg-drop]');
+      const line = e.target.closest('[data-chg]');
+      const send = e.target.closest('[data-chg-send]');
+      const notes = changeNotes.get(key) ?? [];
+      if (drop) {
+        changeNotes.set(key, notes.filter((_, i) => i !== Number(drop.dataset.chgDrop)));
+        draw();
+      } else if (line) {
+        const [i, j] = line.dataset.chg.split(',').map(Number);
+        const f = data.files[i];
+        const l = f.lines[j];
+        const text = await askText({ title: '这里要怎么改', hint: `${f.path} 第 ${l.n} 行`, okText: '记下' });
+        if (!text) return;
+        changeNotes.set(key, [...notes, { file: f.path, line: l.n, t: l.t, text: text.slice(0, 300) }]);
+        const scroll = [...box.querySelectorAll('.chg-lines')].map(x => x.scrollLeft);
+        const open = [...box.querySelectorAll('details')].map(x => x.open);
+        draw();
+        box.querySelectorAll('details').forEach((x, k) => { x.open = open[k]; });
+        box.querySelectorAll('.chg-lines').forEach((x, k) => { x.scrollLeft = scroll[k] ?? 0; });
+      } else if (send) {
+        if (!['review', 'blocked'].includes(t.status)) return showToast('这个任务已经验收过了，要改就另派一个任务', 'warn');
+        const general = document.getElementById('rvNote')?.value.trim() ?? '';
+        const note = (general ? `${general}；` : '') + notes.map((n, i) => `${i + 1}. ${n.file} 第 ${n.line} 行${n.t === '-' ? '（删掉的）' : ''}：${n.text}`).join('；');
+        // Line remarks stay where they are on failure; only the general box is filled back.
+        if (await submitReview(t, { verdict: 'redo', note }, { rvNote: general })) changeNotes.delete(key);
+      }
+    };
+  };
+
+  if (!fresh && changesCache.has(cacheKey)) {
+    renderWithData(changesCache.get(cacheKey));
+    return;
+  }
+
   box.innerHTML = '<div class="hint">正在读取改动...</div>';
   let data;
   try {
-    const res = await fetch(apiUrl(`/api/tasks/changes?repo=${encodeURIComponent(t.repo)}&task=${t.id}`, taskNode(t)));
+    const qs = new URLSearchParams({
+      repo: t.repo,
+      task: String(t.id),
+      ...(t.status ? { status: t.status } : {}),
+      ...(fresh ? { fresh: '1' } : {}),
+    });
+    const res = await fetchWithTimeout(apiUrl(`/api/tasks/changes?${qs}`, targetNode), {}, 18_000);
     data = await res.json();
     if (!res.ok) throw new Error(data.error || '没读到改动');
+    lruSet(changesCache, cacheKey, data, 40);
   } catch (err) {
-    box.innerHTML = `<div class="hint">${esc(err.message)}</div>`;
+    box.innerHTML = `<div class="hint">${esc(err.message)} <button type="button" class="sm" data-chg-retry>再试一次</button></div>`;
+    box.querySelector('[data-chg-retry]')?.addEventListener('click', () => showChanges(t, box, { fresh: true }));
     return;
   }
-  const draw = () => { box.innerHTML = changesHtml(t, data); };
-  draw();
-  box.onclick = async e => {
-    const drop = e.target.closest('[data-chg-drop]');
-    const line = e.target.closest('[data-chg]');
-    const send = e.target.closest('[data-chg-send]');
-    const notes = changeNotes.get(key) ?? [];
-    if (drop) {
-      changeNotes.set(key, notes.filter((_, i) => i !== Number(drop.dataset.chgDrop)));
-      draw();
-    } else if (line) {
-      const [i, j] = line.dataset.chg.split(',').map(Number);
-      const f = data.files[i];
-      const l = f.lines[j];
-      const text = await askText({ title: '这里要怎么改', hint: `${f.path} 第 ${l.n} 行`, okText: '记下' });
-      if (!text) return;
-      changeNotes.set(key, [...notes, { file: f.path, line: l.n, t: l.t, text: text.slice(0, 300) }]);
-      const scroll = [...box.querySelectorAll('.chg-lines')].map(x => x.scrollLeft);
-      const open = [...box.querySelectorAll('details')].map(x => x.open);
-      draw();
-      box.querySelectorAll('details').forEach((x, k) => { x.open = open[k]; });
-      box.querySelectorAll('.chg-lines').forEach((x, k) => { x.scrollLeft = scroll[k] ?? 0; });
-    } else if (send) {
-      if (!['review', 'blocked'].includes(t.status)) return showToast('这个任务已经验收过了，要改就另派一个任务', 'warn');
-      const general = document.getElementById('rvNote')?.value.trim() ?? '';
-      const note = (general ? `${general}；` : '') + notes.map((n, i) => `${i + 1}. ${n.file} 第 ${n.line} 行${n.t === '-' ? '（删掉的）' : ''}：${n.text}`).join('；');
-      // Line remarks stay where they are on failure; only the general box is filled back.
-      if (await submitReview(t, { verdict: 'redo', note }, { rvNote: general })) changeNotes.delete(key);
-    }
-  };
+  renderWithData(data);
 }

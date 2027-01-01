@@ -4,15 +4,58 @@ import fs from 'node:fs';
 import { buildBatchReport, listBatchReports, saveBatchReport } from '../lib/batch-report.mjs';
 import { sanitizeAutoDecision } from '../lib/auto-router.mjs';
 import { resolveEffectiveNodeRole } from '../lib/config-store.mjs';
-import { loadMemory, memoryCounts, saveMemoryChange } from '../lib/memory.mjs';
+import { loadMemory, memoryCounts, readLocalMirrorMemory, saveMemoryChange } from '../lib/memory.mjs';
 import { buildRecords, filterRecords, readArchive, readRuns, summarize } from '../lib/stats.mjs';
 import { annotateTimings, deviceUsage } from '../lib/stats-timing.mjs';
 import { ask, nodeClient } from './projects-routes.mjs';
 
 const KEEP_MS = 60_000;
+const MEMORY_TTL_MS = 60_000;
+const PEER_STATS_TIMEOUT_MS = 6_000;
 const SHOW = 300;
 const DAY = 86_400_000;
 const gathered = new WeakMap();
+const gatherInFlight = new WeakMap();
+const memoryCache = new WeakMap();
+const memoryInFlight = new WeakMap();
+
+function withTimeout(promise, ms, msg = 'timeout') {
+  let timer = null;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(msg)), ms);
+      timer.unref?.();
+    }),
+  ]).finally(() => { if (timer) clearTimeout(timer); });
+}
+
+function getMemMap(runner) {
+  let m = memoryCache.get(runner);
+  if (!m) { m = new Map(); memoryCache.set(runner, m); }
+  return m;
+}
+
+function getMemFlight(runner) {
+  let m = memoryInFlight.get(runner);
+  if (!m) { m = new Map(); memoryInFlight.set(runner, m); }
+  return m;
+}
+
+function refreshMemoryBg(runner, cacheKey, where, loadFn) {
+  const flight = getMemFlight(runner);
+  if (flight.has(cacheKey)) return flight.get(cacheKey);
+  const p = Promise.resolve(loadFn(where))
+    .then(mem => {
+      getMemMap(runner).set(cacheKey, { mem, at: Date.now() });
+      runner._memory?.set(where.repo, memoryCounts(mem));
+      return mem;
+    })
+    .catch(() => null)
+    .finally(() => { flight.delete(cacheKey); });
+  flight.set(cacheKey, p);
+  return p;
+}
 
 async function ownRecords(runner) {
   const archived = [];
@@ -24,20 +67,35 @@ async function ownRecords(runner) {
   return { pc: runner.config?.pc ?? 'local', activity, runs: readRuns(runner.dataDir, { activity, active: new Set(runner.activeRuns?.keys?.() ?? []) }), archived };
 }
 
+async function refreshGather(runner, port) {
+  const existing = gatherInFlight.get(runner);
+  if (existing) return existing;
+  const p = (async () => {
+    const ov = await withTimeout(ask(nodeClient(runner, 'local', port), '/api/fleet/overview'), 6_000).catch(() => null);
+    const missing = [];
+    const parts = await Promise.all((runner.config?.ui?.peers ?? []).map(peer =>
+      withTimeout(ask(nodeClient(runner, peer.id, port), '/api/stats/runs'), PEER_STATS_TIMEOUT_MS)
+        .catch(err => { missing.push({ name: peer.name || peer.id, old: /Not found|404/.test(err?.message ?? '') }); return null; })
+    ));
+    const all = [await ownRecords(runner), ...parts.filter(Boolean)];
+    const tasks = [...(ov?.tasks ?? runner.getSnapshot?.().tasks ?? []), ...all.flatMap(x => x.archived ?? [])];
+    const out = { at: Date.now(), missing, ...buildRecords({ runs: all.flatMap(x => x.runs ?? []), tasks }) };
+    annotateTimings({ records: out.records, tasks, sources: all, now: out.at });
+    out.sources = all.map(({ pc, runs, activity }) => ({ pc, runs, activity: { firstAt: activity?.firstAt, incomplete: activity?.incomplete } }));
+    gathered.set(runner, out);
+    return out;
+  })().finally(() => { gatherInFlight.delete(runner); });
+  gatherInFlight.set(runner, p);
+  return p;
+}
+
 async function gather(runner, port, fresh) {
   const old = gathered.get(runner);
-  if (old && !fresh && Date.now() - old.at < KEEP_MS) return old;
-  const ov = await ask(nodeClient(runner, 'local', port), '/api/fleet/overview').catch(() => null);
-  const missing = [];
-  const parts = await Promise.all((runner.config?.ui?.peers ?? []).map(peer => ask(nodeClient(runner, peer.id, port), '/api/stats/runs')
-    .catch(err => { missing.push({ name: peer.name || peer.id, old: /Not found|404/.test(err?.message ?? '') }); return null; })));
-  const all = [await ownRecords(runner), ...parts.filter(Boolean)];
-  const tasks = [...(ov?.tasks ?? runner.getSnapshot?.().tasks ?? []), ...all.flatMap(p => p.archived ?? [])];
-  const out = { at: Date.now(), missing, ...buildRecords({ runs: all.flatMap(p => p.runs ?? []), tasks }) };
-  annotateTimings({ records: out.records, tasks, sources: all, now: out.at });
-  out.sources = all.map(({ pc, runs, activity }) => ({ pc, runs, activity: { firstAt: activity?.firstAt, incomplete: activity?.incomplete } }));
-  gathered.set(runner, out);
-  return out;
+  if (old && !fresh) {
+    if (Date.now() - old.at >= KEEP_MS) refreshGather(runner, port).catch(() => {});
+    return old;
+  }
+  return refreshGather(runner, port);
 }
 
 export async function handleInsightRoutes(req, res, url, route, { runner, port, sendJson, readJsonBody, loadFn = loadMemory, saveFn = saveMemoryChange }) {
@@ -140,12 +198,35 @@ export async function handleInsightRoutes(req, res, url, route, { runner, port, 
     const branch = own?.branch ?? (String((change ? body?.branch : url.searchParams.get('branch')) ?? '').trim() || 'dev');
     if (branch.startsWith('-')) return reply(400, { error: '分支名不对' });
     const where = { repo, url: own?.url ?? null, branch, sshKeyPath: own?.sshKeyPath ?? null };
-    if (!change) return reply(200, await loadFn(where));
+    const memKey = `${repo}@${branch}`;
+    if (!change) {
+      if (loadFn === loadMemory && url.searchParams.get('fresh') !== '1') {
+        const cached = getMemMap(runner).get(memKey);
+        if (cached) {
+          if (Date.now() - cached.at >= MEMORY_TTL_MS) refreshMemoryBg(runner, memKey, where, loadFn);
+          return reply(200, cached.mem);
+        }
+        const mirrorPath = runner.mirrorsDir
+          ? path.join(runner.mirrorsDir, `${repo.replace(/[^a-zA-Z0-9._-]/g, '_')}.git`)
+          : '';
+        const localMem = await readLocalMirrorMemory(mirrorPath, branch);
+        if (localMem) {
+          getMemMap(runner).set(memKey, { mem: localMem, at: Date.now() });
+          runner._memory?.set(repo, memoryCounts(localMem));
+          refreshMemoryBg(runner, memKey, where, loadFn);
+          return reply(200, localMem);
+        }
+      }
+      const mem = await loadFn(where);
+      if (loadFn === loadMemory) getMemMap(runner).set(memKey, { mem, at: Date.now() });
+      return reply(200, mem);
+    }
     if (resolveEffectiveNodeRole(runner.config ?? {}) === 'worker') return reply(403, { error: '这台是干活的电脑，请到主电脑上操作' });
     const by = String(body?.by ?? '').trim();
     if (/^lead:/i.test(by) && by.slice(5).trim().toLowerCase() !== repo.toLowerCase()) return reply(403, { error: '项目负责人只能改自己项目的记忆' });
     const action = String(body?.action ?? '');
     const mem = await saveFn({ ...where, by: by || '用户', change: { action, id: body?.id, text: body?.text, scope: body?.scope, source: body?.source || (action === 'add' ? '手动添加' : '') } });
+    getMemMap(runner).set(memKey, { mem, at: Date.now() });
     runner._memory?.set(repo, memoryCounts(mem));
     runner._writeAudit?.({ event: 'memory_change', source: String(req.headers['x-af-source'] || 'ui'), repo, action, by: by || '用户' });
     return reply(200, mem);

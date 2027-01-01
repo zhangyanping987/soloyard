@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { buildReviewPrompt, readRemember } from '../worker/lib/ai-review.mjs';
 import { gitExec } from '../worker/lib/git-engine.mjs';
-import { changeMemory, loadMemory, MEMORY_FILE, memoryPrompt, parseMemory, saveMemoryChange } from '../worker/lib/memory.mjs';
+import { changeMemory, loadMemory, MEMORY_FILE, memoryPrompt, parseMemory, readLocalMirrorMemory, saveMemoryChange } from '../worker/lib/memory.mjs';
 import { buildRolePrompt } from '../worker/lib/roles.mjs';
 import { handleInsightRoutes } from '../worker/ui/insight-routes.mjs';
 
@@ -99,4 +99,39 @@ test('the console: only the main computer writes, a lead only in its own project
     assert.equal(await post({ repo: 'o/a', action: 'add', text: '丙' }), 403);
     assert.equal(saved.length, 1);
   } finally { server.close(); }
+});
+
+test('readLocalMirrorMemory reads directly from bare mirror without network fetch and handles missing file', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-mem-mirror-'));
+  const work = path.join(tmp, 'work');
+  const bare = path.join(tmp, 'mirror.git');
+  try {
+    fs.mkdirSync(work, { recursive: true });
+    gitExec(work, ['init', '-b', 'dev']);
+    gitExec(work, ['config', 'user.name', 't']);
+    gitExec(work, ['config', 'user.email', 't@t']);
+    fs.writeFileSync(path.join(work, 'README.md'), 'hi\n');
+    gitExec(work, ['add', 'README.md']);
+    gitExec(work, ['commit', '-m', 'init']);
+    gitExec(tmp, ['clone', '--bare', work, bare]);
+
+    // Missing memory.json returns valid empty memory
+    const missing = await readLocalMirrorMemory(bare, 'dev');
+    assert.deepEqual(missing, { enabled: true, records: [] });
+
+    // Commit memory.json and fetch into refs/remotes/origin/dev
+    fs.mkdirSync(path.join(work, '.agent-fleet'), { recursive: true });
+    const memObj = changeMemory(empty, { action: 'add', text: '统一用 16:9 封面' }, { by: '用户' });
+    fs.writeFileSync(path.join(work, MEMORY_FILE), JSON.stringify({ version: 1, ...memObj }, null, 2));
+    gitExec(work, ['add', MEMORY_FILE]);
+    gitExec(work, ['commit', '-m', 'memory']);
+    gitExec(bare, ['fetch', work, 'dev:refs/remotes/origin/dev']);
+
+    const loaded = await readLocalMirrorMemory(bare, 'dev');
+    assert.equal(loaded.enabled, true);
+    assert.equal(loaded.records.length, 1);
+    assert.equal(loaded.records[0].text, '统一用 16:9 封面');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
