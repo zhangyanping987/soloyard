@@ -635,34 +635,140 @@ async function restartService({ reload = true, message = '正在重启，好了�
   return true;
 }
 
+let nodeSwitchSeq = 0;
+let switchProgressTimer = null;
+
+function setSwitchProgress(phase) {
+  const bar = document.getElementById('switchProgress');
+  const mainEl = document.querySelector('main');
+  clearTimeout(switchProgressTimer);
+  if (phase === 'start') {
+    mainEl?.classList.add('is-switching');
+    if (bar) {
+      bar.classList.remove('done');
+      void bar.offsetWidth;
+      bar.classList.add('active', 'loading');
+    }
+    return;
+  }
+  mainEl?.classList.remove('is-switching');
+  if (bar) {
+    bar.classList.remove('loading');
+    bar.classList.add('active', 'done');
+    switchProgressTimer = setTimeout(() => {
+      bar.classList.remove('active', 'done');
+    }, 260);
+  }
+}
+
+function updateNodeBarSwitchingUi() {
+  const nodeBar = document.getElementById('nodeBar');
+  if (!nodeBar) return;
+  nodeBar.querySelectorAll('[data-switch-node]').forEach(btn => {
+    btn.classList.toggle('switching', state.switchingTo === btn.dataset.switchNode);
+  });
+  let hint = nodeBar.querySelector('.node-switch-hint');
+  if (state.switchingTo) {
+    if (!hint) {
+      hint = document.createElement('span');
+      hint.className = 'hint node-switch-hint';
+      nodeBar.appendChild(hint);
+    }
+    hint.textContent = `正在同步 ${nodeName(state.switchingTo)}...`;
+  } else if (hint) {
+    hint.remove();
+  }
+}
+
 async function switchNode(nodeId) {
-  state.activeNode = nodeId;
-  state.ghRepos = null;
-  if (nodeId !== 'ALL') {
+  if (nodeId === state.activeNode && !state.switchingTo) return;
+  const mySeq = ++nodeSwitchSeq;
+  state.switchingTo = nodeId;
+  state.nodeLoading = true;
+  setSwitchProgress('start');
+  updateNodeBarSwitchingUi();
+
+  try {
+    if (nodeId === 'ALL') {
+      let fleet = state.fleet?.nodes?.length ? state.fleet : null;
+      if (!fleet) {
+        fleet = await fetch('/api/fleet/overview').then(r => (r.ok ? r.json() : null)).catch(() => null);
+      }
+      if (mySeq !== nodeSwitchSeq) return;
+      if (!fleet) {
+        state.switchingTo = null;
+        state.nodeLoading = false;
+        setSwitchProgress('done');
+        updateNodeBarSwitchingUi();
+        showToast(`切换失败：连不上 ${nodeName(nodeId)}`, 'bad');
+        return;
+      }
+      refreshSeq += 1;
+      state.activeNode = 'ALL';
+      state.fleet = fleet;
+      state.tasks = withSentTasks(fleet.tasks ?? []);
+      state.ghRepos = null;
+      if (state.localGithub) state.github = state.localGithub;
+      state.switchingTo = null;
+      state.nodeLoading = false;
+      setSwitchProgress('done');
+      render();
+      // Refresh fleet overview quietly in the background after painting synchronously.
+      fetchFleetOverviewOnly({ fresh: false });
+      return;
+    }
+
+    const ghPromise = fetch(apiUrl('/api/github/status', nodeId)).then(r => (r.ok ? r.json() : null)).catch(() => null);
+    const bundle = await fetchNodeBundle(nodeId);
+    if (mySeq !== nodeSwitchSeq) return;
+    if (!bundle || (!bundle.status && !bundle.config)) {
+      state.switchingTo = null;
+      state.nodeLoading = false;
+      setSwitchProgress('done');
+      updateNodeBarSwitchingUi();
+      showToast(`切换失败：连不上 ${nodeName(nodeId)}`, 'bad');
+      return;
+    }
+
+    refreshSeq += 1;
+    state.activeNode = nodeId;
     state.nodeTaskScope = 'node';
+    state.ghRepos = null;
     if (state.repo !== 'ALL') {
-      const targetProjs = nodeId === 'local'
-        ? state.localConfig?.projects
-        : state.fleet?.nodes?.find(n => n.id === nodeId)?.projects;
+      const targetProjs = bundle.config?.projects ?? (nodeId === 'local' ? state.localConfig?.projects : state.fleet?.nodes?.find(n => n.id === nodeId)?.projects);
       if (Array.isArray(targetProjs) && !targetProjs.some(p => p.repo === state.repo)) {
         state.repo = 'ALL';
       }
     }
-  }
-  const remoteSwitch = nodeId !== 'local' && nodeId !== 'ALL';
-  state.nodeLoading = remoteSwitch;
-  if (remoteSwitch) {
-    state.doctor = null;
-    state.status = null;
-    state.signin = null;
-    state.accounts = null;
-    render();
-  }
-  try {
-    await refresh({ includeGithub: nodeId !== 'ALL' });
-  } finally {
+    if (bundle.status) state.status = bundle.status;
+    if (bundle.doctor) state.doctor = bundle.doctor;
+    if (bundle.config) {
+      state.config = bundle.config;
+      if (nodeId === 'local') state.localConfig = bundle.config;
+    }
+    if (bundle.signin !== undefined) state.signin = bundle.signin;
+    if (bundle.accounts !== undefined) state.accounts = bundle.accounts;
+    state.tasks = withSentTasks(bundle.tasks ?? []);
+    state.switchingTo = null;
     state.nodeLoading = false;
+    setSwitchProgress('done');
     render();
+
+    ghPromise.then(gh => {
+      if (!gh || mySeq !== nodeSwitchSeq) return;
+      if (nodeId === 'local') state.localGithub = gh;
+      if (state.activeNode === nodeId) {
+        state.github = gh;
+        render();
+      }
+    });
+  } catch {
+    if (mySeq !== nodeSwitchSeq) return;
+    state.switchingTo = null;
+    state.nodeLoading = false;
+    setSwitchProgress('done');
+    updateNodeBarSwitchingUi();
+    showToast(`切换失败：连不上 ${nodeName(nodeId)}`, 'bad');
   }
 }
 

@@ -72,17 +72,21 @@ function render() {
       return hit === null ? '' : (hit ? ' title="参与当前选中项目"' : ' title="未参与当前选中项目"');
     };
     const pills = [];
+    const swCls = id => (state.switchingTo === id ? ' switching' : '');
     if (peers.length > 0) {
       const onlineCnt = state.fleet?.counts?.nodesOnline ?? (peers.length + 1);
       const totalCnt = state.fleet?.counts?.nodesTotal ?? (peers.length + 1);
-      pills.push(`<button type="button" class="sm ${state.activeNode === 'ALL' ? 'active' : ''}" data-switch-node="ALL">全部电脑 (${onlineCnt}/${totalCnt})</button>`);
+      pills.push(`<button type="button" class="sm ${state.activeNode === 'ALL' ? 'active' : ''}${swCls('ALL')}" data-switch-node="ALL">全部电脑 (${onlineCnt}/${totalCnt})</button>`);
     }
-    pills.push(`<button type="button" class="sm ${state.activeNode === 'local' ? 'active' : ''}${projCls('local')}"${projTitle('local')} data-switch-node="local"><i class="dot ${cannotWork(fleetNodes.find(n => n.isLocal)) ? 'bad' : 'ok'}"></i>${esc(localPc)} (本机)</button>`);
+    pills.push(`<button type="button" class="sm ${state.activeNode === 'local' ? 'active' : ''}${projCls('local')}${swCls('local')}"${projTitle('local')} data-switch-node="local"><i class="dot ${cannotWork(fleetNodes.find(n => n.isLocal)) ? 'bad' : 'ok'}"></i>${esc(localPc)} (本机)</button>`);
     for (const p of peers) {
       const fn = fleetNodes.find(n => n.id === p.id);
       const stuck = cannotWork(fn);
       const dotCls = fn ? (stuck ? 'bad' : fn.pending || fn.status?.paused ? 'warn' : (fn.online ? 'ok' : 'bad')) : 'warn';
-      pills.push(`<button type="button" class="sm ${state.activeNode === p.id ? 'active' : ''}${projCls(p.id)}"${projTitle(p.id)} data-switch-node="${esc(p.id)}"><i class="dot ${dotCls}"></i>${esc(p.name)}${fn && !fn.pending ? (!fn.online ? ' · 连不上' : stuck ? ' · 接不了活' : fn.status?.paused ? ' · 已暂停' : '') : ''}</button>`);
+      pills.push(`<button type="button" class="sm ${state.activeNode === p.id ? 'active' : ''}${projCls(p.id)}${swCls(p.id)}"${projTitle(p.id)} data-switch-node="${esc(p.id)}"><i class="dot ${dotCls}"></i>${esc(p.name)}${fn && !fn.pending ? (!fn.online ? ' · 连不上' : stuck ? ' · 接不了活' : fn.status?.paused ? ' · 已暂停' : '') : ''}</button>`);
+    }
+    if (state.switchingTo) {
+      pills.push(`<span class="hint node-switch-hint">正在同步 ${esc(nodeName(state.switchingTo))}...</span>`);
     }
     nodeBar.innerHTML = pills.join('');
     nodeBar.querySelectorAll('[data-switch-node]').forEach(btn => {

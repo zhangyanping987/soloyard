@@ -50,6 +50,53 @@ export function parseCopilotUser(user) {
   };
 }
 
+export function parseGrokUsage(out) {
+  if (!out || out.status !== 'ok') return null;
+  const usedPct = Number(out.usedPercent);
+  if (!Number.isFinite(usedPct)) return null;
+  const periodMap = {
+    monthly: '每月',
+    weekly: '每周',
+    daily: '每天',
+    '5h': '每 5 小时',
+  };
+  const label = periodMap[String(out.period ?? '').trim().toLowerCase()] ?? '';
+  return {
+    windows: [{
+      label,
+      remainingPct: clampPct(100 - usedPct),
+      ...(out.resetsAt ? { resetAt: toIso(out.resetsAt) } : {}),
+    }],
+    ...(out.plan ? { plan: String(out.plan).slice(0, 24) } : {}),
+  };
+}
+
+export function parseCursorCliUsage(out) {
+  if (!out || out.status === 'error' || !Array.isArray(out.windows)) return null;
+  const periodMap = {
+    'billing cycle': '每月',
+    monthly: '每月',
+    weekly: '每周',
+    daily: '每天',
+    '5h': '每 5 小时',
+  };
+  const windows = [];
+  for (const w of out.windows) {
+    const usedPct = Number(w?.used_pct);
+    if (!Number.isFinite(usedPct)) continue;
+    const secs = Number(w?.seconds);
+    const label = secs > 0
+      ? spanLabel(Math.round(secs / 60))
+      : (periodMap[String(w?.name ?? '').trim().toLowerCase()] ?? '');
+    windows.push({
+      label,
+      remainingPct: clampPct(100 - usedPct),
+      ...(w?.resets_at ? { resetAt: toIso(w.resets_at) } : {}),
+    });
+  }
+  return windows.length ? { windows, ...(out.plan ? { plan: String(out.plan).slice(0, 24) } : {}) } : null;
+}
+
 export function parseAgyUsage(out) {
   const windows = [];
   for (const g of out?.command?.data?.groups ?? []) {
@@ -99,6 +146,23 @@ const PROBES = {
   agy: async ({ bin, env, cwd, sandboxOpts, spawnFn }) => {
     const wrapped = wrapSandbox(bin, ['usage', '--json'], sandboxOpts ? { ...sandboxOpts, workdir: cwd } : { workdir: cwd });
     return parseAgyUsage(parseJson((await spawnFn(wrapped.cmd, wrapped.args, { cwd, env, timeoutMs: PROBE_TIMEOUT_MS })).stdout));
+  },
+  grok: async ({ bin, env, cwd, sandboxOpts, spawnFn }) => {
+    const wrapped = wrapSandbox(bin, ['usage', '--json'], sandboxOpts ? { ...sandboxOpts, workdir: cwd } : { workdir: cwd });
+    return parseGrokUsage(parseJson((await spawnFn(wrapped.cmd, wrapped.args, { cwd, env, timeoutMs: PROBE_TIMEOUT_MS })).stdout));
+  },
+  cursor: async ({ env, cwd, sandboxOpts, spawnFn }) => {
+    const opts = sandboxOpts ? { ...sandboxOpts, workdir: cwd } : { workdir: cwd };
+    const grokBin = findBinary(['grok']);
+    if (grokBin) {
+      const wrapped = wrapSandbox(grokBin, ['usage', '--json'], opts);
+      const parsed = parseGrokUsage(parseJson((await spawnFn(wrapped.cmd, wrapped.args, { cwd, env, timeoutMs: PROBE_TIMEOUT_MS })).stdout));
+      if (parsed) return parsed;
+    }
+    const cuBin = findBinary(['cursor-cli-usage']);
+    if (!cuBin) return null;
+    const wrapped = wrapSandbox(cuBin, ['json'], opts);
+    return parseCursorCliUsage(parseJson((await spawnFn(wrapped.cmd, wrapped.args, { cwd, env, timeoutMs: PROBE_TIMEOUT_MS })).stdout));
   },
   // Copilot's allowance belongs to the GitHub login; read directly (never inside bwrap, which blocks ~/.config/gh and keyrings)
   // and reuse Soloyard's saved GitHub token when available so nodes without standalone `gh` login still report live quota.

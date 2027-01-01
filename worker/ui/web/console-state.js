@@ -14,6 +14,7 @@ let state = {
   statusFilter: 'ALL',
   nodeTaskScope: 'node', // 'node' | 'all'
   nodeLoading: false,
+  switchingTo: null,
   search: '',
   pausing: new Map(), // computer -> true (pausing) or false (resuming), until it answers
   showDone: (() => { try { return localStorage.getItem('af_show_done') === '1'; } catch { return false; } })(),

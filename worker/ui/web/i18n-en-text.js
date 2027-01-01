@@ -2342,4 +2342,7 @@ Object.assign(window.FleetI18nEn.templates, {
   '一键更新并重启': 'Update & restart',
   '检查更新 · 全部电脑': 'Check for Updates · All machines',
   '检查更新 · {}': 'Check for Updates · {}',
+  '正在同步 {}...': 'Syncing {}...',
+  '切换失败：连不上 {}': 'Switch failed: cannot reach {}',
+  '每天': 'Daily',
 });

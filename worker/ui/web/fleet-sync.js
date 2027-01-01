@@ -55,15 +55,19 @@ async function fetchNodeBundle(targetNode) {
 }
 
 async function refresh({ includeGithub = false, fresh = false } = {}) {
+  // Don't let background polls race with an active synchronized node switch.
+  if (state.switchingTo && !fresh) return;
   const seq = ++refreshSeq;
+  const targetNode = state.activeNode;
+  const isRemote = targetNode !== 'local' && targetNode !== 'ALL';
 
-  // Step 1: Fast local paint (< 50ms) — never block first render on remote peers or GitHub!
+  // Step 1: Fetch local config & active node snapshot in parallel (never serial!).
   const localCfgPromise = fetch('/api/config').then(r => r.json()).catch(() => null);
-  const localFastPromise = (state.activeNode === 'local' || state.activeNode === 'ALL')
-    ? fetchNodeBundle('local')
-    : Promise.resolve(null);
+  const activeBundlePromise = isRemote
+    ? fetchNodeBundle(targetNode)
+    : fetchNodeBundle('local');
 
-  const [localCfg, localBundle] = await Promise.all([localCfgPromise, localFastPromise]);
+  const [localCfg, activeBundle] = await Promise.all([localCfgPromise, activeBundlePromise]);
   if (seq !== refreshSeq) return;
   if (localCfg) state.localConfig = localCfg;
   const peersCount = state.localConfig?.peers?.length ?? 0;
@@ -91,16 +95,23 @@ async function refresh({ includeGithub = false, fresh = false } = {}) {
     if (!stillExists) state.activeNode = peersCount > 0 ? 'ALL' : 'local';
   }
 
-  if (localBundle && (state.activeNode === 'local' || state.activeNode === 'ALL')) {
-    if (localBundle.status) state.status = localBundle.status;
-    if (localBundle.doctor) state.doctor = localBundle.doctor;
-    if (localBundle.config) state.config = localBundle.config;
-    if (localBundle.signin !== undefined) state.signin = localBundle.signin;
-    if (localBundle.accounts !== undefined) state.accounts = localBundle.accounts;
+  if (activeBundle && !isRemote && (state.activeNode === 'local' || state.activeNode === 'ALL')) {
+    if (activeBundle.status) state.status = activeBundle.status;
+    if (activeBundle.doctor) state.doctor = activeBundle.doctor;
+    if (activeBundle.config) state.config = activeBundle.config;
+    if (activeBundle.signin !== undefined) state.signin = activeBundle.signin;
+    if (activeBundle.accounts !== undefined) state.accounts = activeBundle.accounts;
     if (state.activeNode === 'local' || !state.fleet) {
-      state.tasks = withSentTasks(localBundle.tasks ?? []);
+      state.tasks = withSentTasks(activeBundle.tasks ?? []);
     }
-    // Paint immediately with local data!
+    render();
+  } else if (activeBundle && isRemote && state.activeNode === targetNode) {
+    if (activeBundle.status) state.status = activeBundle.status;
+    state.tasks = withSentTasks(activeBundle.tasks ?? []);
+    if (activeBundle.doctor) state.doctor = activeBundle.doctor;
+    if (activeBundle.config) state.config = activeBundle.config;
+    if (activeBundle.signin !== undefined) state.signin = activeBundle.signin;
+    if (activeBundle.accounts !== undefined) state.accounts = activeBundle.accounts;
     render();
   }
 
@@ -132,21 +143,6 @@ async function refresh({ includeGithub = false, fresh = false } = {}) {
     }
   } else {
     state.fleet = null;
-  }
-
-  // Step 4: When viewing a specific remote peer, fetch its 4-in-1 snapshot
-  if (state.activeNode !== 'local' && state.activeNode !== 'ALL') {
-    const remoteBundle = await fetchNodeBundle(state.activeNode);
-    if (seq !== refreshSeq) return;
-    if (remoteBundle) {
-      if (remoteBundle.status) state.status = remoteBundle.status;
-      state.tasks = withSentTasks(remoteBundle.tasks ?? []);
-      if (remoteBundle.doctor) state.doctor = remoteBundle.doctor;
-      if (remoteBundle.config) state.config = remoteBundle.config;
-      if (remoteBundle.signin !== undefined) state.signin = remoteBundle.signin;
-      if (remoteBundle.accounts !== undefined) state.accounts = remoteBundle.accounts;
-      render();
-    }
   }
 }
 

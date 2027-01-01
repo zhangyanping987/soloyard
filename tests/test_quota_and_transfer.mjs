@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { createAccountManager } from '../worker/lib/accounts.mjs';
 import { exportProjects, previewTransfer, readTransferFile, rolesFor, withoutCommands } from '../worker/lib/project-transfer.mjs';
-import { isQuotaLow, parseAgyUsage, parseCodexLimits, parseCopilotUser, parseManualQuota, probeQuota, quotaWindows } from '../worker/lib/quota.mjs';
+import { isQuotaLow, parseAgyUsage, parseCodexLimits, parseCopilotUser, parseCursorCliUsage, parseGrokUsage, parseManualQuota, probeQuota, quotaWindows } from '../worker/lib/quota.mjs';
 import { gitExec } from '../worker/lib/git-engine.mjs';
 import { FleetRunner } from '../worker/runner.mjs';
 import { createUiServer } from '../worker/ui/server.mjs';
@@ -72,6 +72,62 @@ test('probeQuota for copilot uses saved token fetch first and runs gh api direct
   assert.doesNotMatch(seenCmd, /bwrap/i);
   assert.deepEqual(seenArgs, ['api', '/copilot_internal/user']);
   assert.deepEqual([viaGh.windows[0].remaining, viaGh.windows[0].limit], [199.8, 200]);
+});
+
+test('parseGrokUsage and probeQuota for grok parse official percentage quota output', async () => {
+  const sample = {
+    status: 'ok',
+    plan: 'Pro',
+    period: 'monthly',
+    usedPercent: 8.470588235294118,
+    resetsAt: '2027-01-28T06:09:48Z',
+    payAsYouGo: { mode: 'disabled' },
+    partialFailure: null,
+  };
+  const parsed = parseGrokUsage(sample);
+  assert.equal(parsed.plan, 'Pro');
+  assert.equal(parsed.windows[0].label, '每月');
+  assert.equal(parsed.windows[0].remainingPct, 91.5);
+  assert.equal(parsed.windows[0].resetAt, '2027-01-28T06:09:48.000Z');
+  assert.equal(parseGrokUsage({ status: 'error' }), null);
+  assert.equal(parseGrokUsage(null), null);
+
+  let seenArgs = [];
+  const probed = await probeQuota('grok', {
+    bin: '/mock/grok',
+    sandboxOpts: { useBwrap: false },
+    spawnFn: async (_cmd, args) => {
+      seenArgs = args;
+      return { code: 0, stdout: JSON.stringify(sample), stderr: '' };
+    },
+  });
+  assert.deepEqual(seenArgs, ['usage', '--json']);
+  assert.equal(probed.windows[0].remainingPct, 91.5);
+  assert.equal(probed.plan, 'Pro');
+});
+
+test('parseCursorCliUsage parses third-party cursor-cli-usage usage-v1 JSON output', () => {
+  const sample = {
+    schema: 'usage-v1',
+    provider: 'cursor',
+    plan: 'Pro',
+    status: 'live',
+    windows: [
+      {
+        name: 'billing cycle',
+        seconds: 2678400,
+        used_pct: 8.470588235294118,
+        resets_at: '2027-01-28T06:09:48+00:00',
+      },
+    ],
+  };
+  const parsed = parseCursorCliUsage(sample);
+  assert.equal(parsed.plan, 'Pro');
+  assert.equal(parsed.windows[0].label, '每月');
+  assert.equal(parsed.windows[0].remainingPct, 91.5);
+  assert.equal(parsed.windows[0].resetAt, '2027-01-28T06:09:48.000Z');
+  assert.equal(parseCursorCliUsage({ status: 'error', windows: [] }), null);
+  assert.equal(parseCursorCliUsage(null), null);
 });
 
 test('a low-quota warning needs every model group to be low, and stops after the reset', () => {
