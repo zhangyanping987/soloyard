@@ -11,6 +11,7 @@ import { reviewSelectionRole } from '../worker/lib/ai-review.mjs';
 import { cancelCliLogin, getCliLoginStatus, needsManualLoginInput, startCliLogin, submitCliLoginInput } from '../worker/lib/cli-auth.mjs';
 import { applyRelayUpdate, sanitizeWorkerConfig } from '../worker/lib/config-store.mjs';
 import { recoveryAlert } from '../worker/lib/doctor.mjs';
+import { buildEnvelope, signEnvelope, verifyEnvelopeSignature } from '../worker/lib/envelope.mjs';
 import { toEnglish } from '../worker/lib/lang.mjs';
 import { scanRecoveryWorkspaces } from '../worker/lib/maintenance.mjs';
 import { buildAutoStartSpec, buildWindowsScheduledTaskPs, chooseBestWindowsDataDir, resolveLiveDbusAddress, WIN_TASK_NAME } from '../worker/lib/platform.mjs';
@@ -240,4 +241,28 @@ test('startCliLogin detects manual authorization code prompt and submits input t
   } finally {
     cancelCliLogin();
   }
+});
+
+test('buildEnvelope preserves effort when set, omits it when empty, and signs cleanly', () => {
+  const base = {
+    runId: 'r-effort-1',
+    task: 12,
+    epoch: 1,
+    status: 'done',
+    role: 'dev-1',
+    pc: 'box-a',
+    cli: 'codex',
+    model: 'gpt-5',
+    startedAt: '2027-01-01T10:00:00.000Z',
+    finishedAt: '2027-01-01T10:05:00.000Z',
+  };
+  const withEffort = buildEnvelope({ ...base, effort: 'high' });
+  assert.equal(withEffort.effort, 'high');
+  withEffort.signature = signEnvelope(withEffort, 'sec-1');
+  assert.equal(verifyEnvelopeSignature(withEffort, 'sec-1').ok, true);
+
+  const withoutEffort = buildEnvelope({ ...base, effort: '' });
+  assert.equal('effort' in withoutEffort, false);
+  withoutEffort.signature = signEnvelope(withoutEffort, 'sec-1');
+  assert.equal(verifyEnvelopeSignature(withoutEffort, 'sec-1').ok, true);
 });

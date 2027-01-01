@@ -111,10 +111,15 @@ export async function runReview(runner, project, role, level, task, source, mirr
       const { effort } = resolveEffort({ config: runner.config, role: roleEffort, adapter: selected, info: runner.cliInfo?.(cli), model: model ?? '' });
       const account = runner.accountManager.resolveAccount(cli, { preferredAccountId: sameCli ? role.accountId || null : null });
       const run = runner.activeRuns.get(runId);
-      if (run) run.cli = cli;
+      if (run) {
+        run.pc = runner.config.pc;
+        run.cli = cli;
+        run.model = model ?? 'default';
+        run.effort = effort ?? '';
+      }
       runner._writeAudit({
         event: fallback ? 'review_fallback' : 'review_start', repo: project.repo, task: task.id, title: task.title,
-        role: role.id, cli, model: model ?? '', modelSource, runId, ...(asked ? { question: true } : {}),
+        role: role.id, cli, model: model ?? '', ...(effort ? { effort } : {}), modelSource, runId, ...(asked ? { question: true } : {}),
         ...(fallback ? { fromCli: adapter.name, toCli: cli } : {}),
       });
       // clean -fd leaves ignored files and reset restores tracked files.

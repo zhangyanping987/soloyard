@@ -1737,7 +1737,8 @@ export class FleetRunner {
     if (!elig.ok) return false;
     const runId = `${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)}-${crypto.randomBytes(3).toString('hex')}`;
     this.activeRuns.set(runId, {
-      runId, kind: 'review', repo: project.repo, task: task.id, role: role.id, cli: elig.selected.adapter.name,
+      runId, kind: 'review', repo: project.repo, task: task.id, role: role.id, pc: this.config.pc,
+      cli: elig.selected.adapter.name, model: '', effort: '',
       title: `${task.question ? '回答' : '验收'} #${task.id}`, slots: elig.demand, startedAt: formatUtcIso(), kill: null,
     });
     let again = 1_000;

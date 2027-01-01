@@ -429,9 +429,11 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
     task: task.id,
     epoch: claimRes.epoch,
     role: role.id,
+    pc: runner.config.pc,
     cli: adapter.name,
     accountId: account.id,
     model: model ?? 'default',
+    effort: effort.effort ?? '',
     modelSource,
     branch: branchName,
     startedAt,
@@ -646,6 +648,7 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
         model = backupModel;
         modelSource = 'runtime_fallback';
         runMeta.model = backupModel;
+        runMeta.effort = effortOf(backupModel).effort ?? '';
         runMeta.modelSource = 'runtime_fallback';
         result = await during(() => execOnce(backupModel));
         combined = `${result.stdout}\n${result.stderr}`;
@@ -802,6 +805,7 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
       pc: runner.config.pc,
       cli: adapter.name,
       model: model ?? 'default',
+      effort: effortOf(model).effort ?? '',
       baseDevSha: baseSha,
       startedAt,
       filesChanged: touchedFiles.length,
@@ -923,6 +927,7 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
       pc: runner.config.pc,
       cli: adapter.name,
       model: model ?? 'default',
+      effort: effortOf(model).effort ?? '',
       baseDevSha: baseSha,
       startedAt,
       filesChanged: touchedFiles.length,
@@ -1106,6 +1111,7 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
     pc: runner.config.pc,
     cli: adapter.name,
     model: model ?? 'default',
+    effort: effortOf(model).effort ?? '',
     baseDevSha: baseSha,
     startedAt,
     filesChanged: stats.filesChanged || touchedFiles.length,

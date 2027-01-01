@@ -1,13 +1,114 @@
+function findActiveRunsForTask(repo, taskId, runId = '') {
+  const localPc = state.status?.pc || state.localConfig?.pc || nodeName('local');
+  const raw = [
+    ...(state.status?.activeRuns ?? []).map(r => (r ? { ...r, pc: r.pc || localPc } : null)),
+    ...(state.fleet?.nodes ?? []).flatMap(n => (n.status?.activeRuns ?? []).map(r => (r ? { ...r, pc: r.pc || n.name || n.id } : null))),
+  ].filter(Boolean);
+  const seen = new Set();
+  const out = [];
+  for (const r of raw) {
+    const match = (runId && r.runId === runId) || (r.repo === repo && Number(r.task) === Number(taskId));
+    if (!match) continue;
+    const key = r.runId || `${r.kind || 'task'}:${r.pc}:${r.role}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(r);
+  }
+  return out;
+}
+
 function findActiveRunForTask(repo, taskId, runId = '') {
-  const runs = [
-    ...(state.status?.activeRuns ?? []),
-    ...(state.fleet?.nodes ?? []).flatMap(n => n.status?.activeRuns ?? []),
-  ];
+  const list = findActiveRunsForTask(repo, taskId, runId);
   if (runId) {
-    const byId = runs.find(r => r && r.runId === runId);
+    const byId = list.find(r => r.runId === runId);
     if (byId) return byId;
   }
-  return runs.find(r => r && r.repo === repo && Number(r.task) === Number(taskId)) ?? null;
+  return list[0] ?? null;
+}
+
+function formatModelLabel(cli, model) {
+  const id = String(model ?? '').trim();
+  if (!id || id === 'default') return '软件默认';
+  const hit = cli ? FleetModels.modelsOf(cli).find(m => m.id === id) : null;
+  return hit?.name || id;
+}
+
+function formatEffortLabel(effort) {
+  const e = String(effort ?? '').trim();
+  return e ? FleetModels.effortName(e) : '默认';
+}
+
+function nodeProfilesForPc(pc) {
+  if (!pc) return state.localConfig?.modelProfiles ?? {};
+  const node = (state.fleet?.nodes ?? []).find(n => n.id === pc || n.name === pc || n.status?.pc === pc);
+  if (node?.config?.modelProfiles) return node.config.modelProfiles;
+  if (state.localConfig?.pc === pc || state.status?.pc === pc) return state.localConfig?.modelProfiles ?? {};
+  return state.localConfig?.modelProfiles ?? {};
+}
+
+function inferTaskExecMeta(t) {
+  const note = String(t.note ?? '');
+  const matches = [...note.matchAll(/执行[：:]\s*([^\s（(,，；;@]+)@([^\s（(,，；;]+)(?:[（(]([^）)]+)[）)])?/g)];
+  const lastNote = matches.length ? matches[matches.length - 1] : null;
+  const doerStr = String(t.claim?.role ? `${t.claim.role}@${t.claim.pc || ''}` : (t.doer || ''));
+  const dm = doerStr.match(/^([^@\s]+)@([^\s]+)$/);
+  const isDone = ['review', 'done'].includes(t.status);
+  const roleId = t.claim?.role || (isDone && lastNote ? lastNote[1] : '') || dm?.[1] || t.assignee || '';
+  const pc = t.claim?.pc || (isDone && lastNote ? lastNote[2] : '') || dm?.[2] || t.targetPc || '';
+  const roles = projectRoles(t.repo);
+  const roleMatch = roles.find(r => (r.id === roleId || (r.aliases ?? []).includes(roleId)) && (!pc || r.nodeName === pc))
+    || roles.find(r => r.id === roleId || (r.aliases ?? []).includes(roleId))
+    || null;
+  const cli = (isDone && lastNote?.[3] ? lastNote[3].trim() : '') || t.modelCli || roleMatch?.cli || '';
+  const profiles = nodeProfilesForPc(pc || roleMatch?.nodeName);
+  const primary = !roleMatch?.cli || !cli || roleMatch.cli === cli;
+  const taskMatchesCli = t.modelCli ? t.modelCli === cli : primary;
+  const model = (taskMatchesCli && t.model) || (primary && roleMatch?.model) || profiles?.[cli]?.defaultModel || '';
+  const effort = (taskMatchesCli && t.effort) || (primary && roleMatch?.effort) || profiles?.[cli]?.effort || '';
+  return {
+    tag: isDone && (lastNote || dm) ? '执行记录' : '预计配置',
+    pc,
+    cli,
+    model,
+    effort,
+  };
+}
+
+function renderTaskExecMetaHtml(t, { liveRuns = [], envelope = null } = {}) {
+  const rows = [];
+  const liveIds = new Set();
+  for (const r of liveRuns) {
+    if (r.runId) liveIds.add(r.runId);
+    rows.push({
+      tag: r.kind === 'review' ? '当前验收' : '当前执行',
+      pc: r.pc || '',
+      cli: r.cli || '',
+      model: r.model || '',
+      effort: r.effort || '',
+    });
+  }
+  if (envelope && (!envelope.runId || !liveIds.has(envelope.runId))) {
+    rows.push({
+      tag: '实际执行',
+      pc: envelope.pc || '',
+      cli: envelope.cli || '',
+      model: envelope.model || '',
+      effort: envelope.effort || '',
+    });
+  }
+  if (!rows.length) rows.push(inferTaskExecMeta(t));
+  const rowHtml = r => {
+    const cell = (k, v) => `<div class="exec-meta-item"><span class="exec-meta-k">${esc(k)}</span><span class="exec-meta-v">${esc(v)}</span></div>`;
+    return `<div class="exec-meta-row">` +
+      `<span class="pill exec-meta-tag">${esc(r.tag)}</span>` +
+      `<div class="exec-meta-grid">` +
+        cell('设备', r.pc || '自动分配') +
+        cell('软件', r.cli ? cliLabel(r.cli) : '未指定') +
+        cell('模型', formatModelLabel(r.cli, r.model)) +
+        cell('思考强度', formatEffortLabel(r.effort)) +
+      `</div></div>`;
+  };
+  return `<div class="exec-meta-box">${rows.map(rowHtml).join('')}</div>`;
 }
 
 function renderLiveProgressHtml(run) {
@@ -479,7 +580,9 @@ async function openTask(repo, id, pick = null) {
   document.getElementById('dTitle').textContent = `#${t.id} ${t.title}`;
   const stText = quotaWaitLabel(t) || statusWord(t);
   const branch = getProjectMeta(t.repo)?.branch || 'dev';
+  const liveRuns = findActiveRunsForTask(repo, id, t.claim?.runId || t.lastRunId || '');
   let html = `<p class="meta">${esc(projectDisplayLabel(t.repo))} · <b>${esc(stText)}</b> · ${esc(taskWho(t) || '谁有空谁做')}</p>`;
+  html += `<div id="dExecMeta">${renderTaskExecMetaHtml(t, { liveRuns })}</div>`;
   const schedChips = renderTaskScheduleChips(t);
   if (schedChips) html += `<div class="meta" style="margin:4px 0 8px;">${schedChips}</div>`;
   if (!t.question) html += whyHtml(t).replace(/<button[^>]*card-fix[^]*?<\/button>/, '');
@@ -661,10 +764,15 @@ async function openTask(repo, id, pick = null) {
   lr = await fetch(apiUrl(`/api/logs/${encodeURIComponent(rid)}`, nodeId)).then(r => (r.ok ? r.json() : {})).catch(() => ({}));
   if (!drawer.open || drawer.dataset.task !== token) return;
   const ev = lr.envelope;
+  if (ev) {
+    const execEl = document.getElementById('dExecMeta');
+    if (execEl) execEl.innerHTML = renderTaskExecMetaHtml(t, { liveRuns, envelope: ev });
+  }
   const testBadge = ev?.localTestExitCode === 0 ? '通过' : ev?.localTestExitCode == null ? '这个项目没设测试' : '没通过';
   const liveHtml = !ev ? renderLiveProgressHtml(findActiveRunForTask(repo, id, rid)) : '';
+  const evModelText = ev ? ` · ${formatModelLabel(ev.cli, ev.model)}${ev.effort ? `（${formatEffortLabel(ev.effort)}）` : ''}` : '';
   document.getElementById('dRun').innerHTML = ev
-    ? `<div class="banner"><div><b>${esc(roleLabel(ev.role, t.repo))}</b> 在 ${esc(ev.pc)} 上用 ${esc(cliLabel(ev.cli))} 做的 · 改了 ${esc(ev.filesChanged)} 个文件 · 测试：${esc(testBadge)}` +
+    ? `<div class="banner"><div><b>${esc(roleLabel(ev.role, t.repo))}</b> 在 ${esc(ev.pc)} 上用 ${esc(cliLabel(ev.cli))}${esc(evModelText)} 做的 · 改了 ${esc(ev.filesChanged)} 个文件 · 测试：${esc(testBadge)}` +
       (ev.summary && ev.summary !== ev.headline ? `<details><summary>AI 的完整说明</summary><div style="white-space:pre-wrap;">${esc(ev.summary)}</div></details>` : '') +
       renderEvidenceBundleHtml(ev.evidence) +
       (ev.risks?.length ? `<br/>要留意：${esc(ev.risks.join('；'))}` : '') + `</div></div>`
