@@ -116,6 +116,7 @@ function editCustomCli(c) {
 }
 
 let loginNode = 'local'; // the computer the login window is for
+let activeCliLoginMode = ''; // 'input' | 'callback' | ''
 let pendingAuthPopup = null;
 let autoOpenedLoginUrls = new Set();
 
@@ -277,13 +278,23 @@ function renderCliLoginSnapshot(snap) {
   }
 
   const backBox = document.getElementById('clmBackBox');
-  const away = Boolean(snap.needsCallback) && loginNode !== 'local';
-  backBox.style.display = away ? 'block' : 'none';
-  if (away) {
+  const backInput = document.getElementById('clmBackUrl');
+  const wantInput = Boolean(snap.needsInput);
+  const away = !wantInput && Boolean(snap.needsCallback) && loginNode !== 'local';
+  backBox.style.display = (wantInput || away) ? 'block' : 'none';
+  if (wantInput) {
+    activeCliLoginMode = 'input';
+    document.getElementById('clmBackHint').textContent =
+      '在打开的网页里点同意后，把页面给的授权码（或完整回调网址）粘贴到这里：';
+    backInput.placeholder = '粘贴授权码（如 4/0A...）或回调网址';
+  } else if (away) {
+    activeCliLoginMode = 'callback';
     document.getElementById('clmBackHint').textContent =
       `点同意后，网页会显示打不开，这是正常的：把那一页地址栏里的整个网址粘到这里，交给 ${nodeName(loginNode)}。`;
+    backInput.placeholder = 'http://127.0.0.1:…';
   } else {
-    document.getElementById('clmBackUrl').value = '';
+    activeCliLoginMode = '';
+    backInput.value = '';
   }
 
   if (snap.output) {
@@ -411,11 +422,23 @@ document.getElementById('clmStartBtn').onclick = () => {
 
 document.getElementById('clmBackSend').onclick = e => {
   showBoxError('clmError', '');
+  const val = document.getElementById('clmBackUrl').value;
   return withBusy(e.currentTarget, '正在交过去...', async () => {
-    await postJson(apiUrl('/api/config/adapter/login/callback', loginNode), { url: document.getElementById('clmBackUrl').value });
+    if (activeCliLoginMode === 'input') {
+      await postJson(apiUrl('/api/config/adapter/login/input', loginNode), { input: val });
+    } else {
+      await postJson(apiUrl('/api/config/adapter/login/callback', loginNode), { url: val });
+    }
     document.getElementById('clmBackUrl').value = '';
     showToast('交过去了，等它确认');
   }, 'clmError');
+};
+
+document.getElementById('clmBackUrl').onkeydown = e => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    document.getElementById('clmBackSend').click();
+  }
 };
 
 document.getElementById('clmCancelBtn').onclick = async () => {

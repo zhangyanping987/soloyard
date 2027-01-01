@@ -2246,4 +2246,8 @@ Object.assign(window.FleetI18nEn.templates, {
   '旧暂存目录（{} 个）占不到 1MB 磁盘': '{} stale staging folder(s) are using under 1MB of disk',
   '确认里面没有要留的改动后，可到数据目录 workspaces/.recovery-* 手动删掉腾出空间': 'Once you confirm nothing inside needs keeping, delete workspaces/.recovery-* in the data folder to free space',
   '已领的任务不受影响、做完的活不会丢；确认 {} 开机、未休眠且联网后会自动恢复': 'Claimed tasks are unaffected and finished work will not be lost; it resumes once {} is on, awake, and online',
+  '现在没有在等输入授权码的登录，重新点“开始登录”': 'No sign-in is waiting for an authorization code right now. Click “Start sign-in” again.',
+  '先粘贴授权码或回调网址': 'Paste the authorization code or callback URL first',
+  '在打开的网页里点同意后，把页面给的授权码（或完整回调网址）粘贴到这里：': 'After approving in the browser tab, paste the authorization code (or full callback URL) here:',
+  '粘贴授权码（如 4/0A...）或回调网址': 'Paste authorization code (e.g. 4/0A...) or callback URL',
 });

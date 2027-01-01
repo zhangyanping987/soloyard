@@ -1,4 +1,4 @@
-import { finishCliLogin } from '../lib/cli-auth.mjs';
+import { finishCliLogin, submitCliLoginInput } from '../lib/cli-auth.mjs';
 
 export async function handleToolRoutes(req, res, url, route, { runner, sendJson, readJsonBody, loopback = false }) {
   const reply = (status, data) => { sendJson(res, status, data); return true; };
@@ -63,6 +63,15 @@ export async function handleToolRoutes(req, res, url, route, { runner, sendJson,
     const body = await readJsonBody(req);
     try {
       return reply(200, await finishCliLogin(body?.url));
+    } catch (err) {
+      return reply(400, { error: err?.message ?? '没交过去' });
+    }
+  }
+
+  if (route === '/api/config/adapter/login/input' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    try {
+      return reply(200, submitCliLoginInput(body?.input ?? body?.code ?? body?.url));
     } catch (err) {
       return reply(400, { error: err?.message ?? '没交过去' });
     }

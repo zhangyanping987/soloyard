@@ -8,6 +8,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { reviewSelectionRole } from '../worker/lib/ai-review.mjs';
+import { cancelCliLogin, getCliLoginStatus, needsManualLoginInput, startCliLogin, submitCliLoginInput } from '../worker/lib/cli-auth.mjs';
 import { applyRelayUpdate, sanitizeWorkerConfig } from '../worker/lib/config-store.mjs';
 import { recoveryAlert } from '../worker/lib/doctor.mjs';
 import { toEnglish } from '../worker/lib/lang.mjs';
@@ -198,5 +199,45 @@ test('buildAutoStartSpec on Linux does not hardcode ephemeral /tmp/dbus-* into E
   } finally {
     if (prev === undefined) delete process.env.DBUS_SESSION_BUS_ADDRESS;
     else process.env.DBUS_SESSION_BUS_ADDRESS = prev;
+  }
+});
+
+test('startCliLogin detects manual authorization code prompt and submits input to stdin', async () => {
+  assert.equal(needsManualLoginInput('Paste the authorization code (or full callback URL) and press enter:'), true);
+  assert.equal(needsManualLoginInput('请粘贴授权码后按回车'), true);
+  assert.equal(needsManualLoginInput('Sign in completed'), false);
+
+  const script = [
+    'process.stdout.write("Open URL https://example.com/auth\\nPaste the authorization code and press enter:\\n");',
+    'process.stdin.setEncoding("utf8");',
+    'let buf = "";',
+    'process.stdin.on("data", chunk => {',
+    '  buf += chunk;',
+    '  if (buf.includes("\\n")) process.exit(buf.trim() === "test-auth-code-123" ? 0 : 2);',
+    '});',
+  ].join('');
+  try {
+    await startCliLogin({
+      name: 'mock-auth',
+      displayName: 'Mock Auth',
+      bin: process.execPath,
+      loginArgs: ['-e', script],
+    });
+    let snap = getCliLoginStatus();
+    for (let i = 0; i < 40 && !snap.needsInput; i += 1) {
+      await new Promise(r => setTimeout(r, 25));
+      snap = getCliLoginStatus();
+    }
+    assert.equal(snap.state, 'running');
+    assert.equal(snap.needsInput, true);
+    assert.deepEqual(submitCliLoginInput('test-auth-code-123'), { ok: true });
+    for (let i = 0; i < 40 && getCliLoginStatus().state === 'running'; i += 1) {
+      await new Promise(r => setTimeout(r, 25));
+    }
+    const done = getCliLoginStatus();
+    assert.equal(done.state, 'success');
+    assert.equal(done.code, 0);
+  } finally {
+    cancelCliLogin();
   }
 });

@@ -11,6 +11,7 @@ import { toolOf } from './plugins.mjs';
 const ANSI_RE = /\x1b\[[0-9;?]*[a-zA-Z]/g;
 const URL_RE = /https:\/\/[^\s"'<>)\]]+/g;
 const CODE_RE = /\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/;
+const MANUAL_CODE_RE = /(?:paste|enter)\s+(?:the\s+)?(?:authorization|auth|verification)\s+code|press enter|粘贴.*(?:授权码|验证码)|输入.*(?:授权码|验证码)/i;
 const ENV_KEY_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const QR_PATH_RE_POSIX = /(?:\/[^\s"'<>()|`]+)+\.png/gi;
@@ -346,7 +347,22 @@ function snapshot() {
     code: loginState.code,
     loginCommand: loginState.loginCommand,
     needsCallback: loginState.state === 'running' && Boolean(loginCallback(loginState.urls)),
+    needsInput: loginState.state === 'running' && Boolean(activeProc?.stdin?.writable) && needsManualLoginInput(loginState.output),
   };
+}
+
+export function needsManualLoginInput(output = '') {
+  return MANUAL_CODE_RE.test(String(output ?? ''));
+}
+
+export function submitCliLoginInput(raw) {
+  if (loginState.state !== 'running' || !activeProc?.stdin?.writable) {
+    throw new Error('现在没有在等输入授权码的登录，重新点“开始登录”');
+  }
+  const text = String(raw ?? '').trim().split(/\r?\n/)[0]?.trim() ?? '';
+  if (!text) throw new Error('先粘贴授权码或回调网址');
+  activeProc.stdin.write(`${text}\n`);
+  return { ok: true };
 }
 
 export function getCliLoginStatus() {
@@ -367,7 +383,12 @@ export function loginCallback(urls = []) {
 // Hands over the address the browser ended up on when it runs on another computer.
 export async function finishCliLogin(address, { fetchImpl = fetch } = {}) {
   const want = loginState.state === 'running' ? loginCallback(loginState.urls) : null;
-  if (!want) throw new Error('现在没有在等这个地址的登录，重新点“开始登录”');
+  if (!want) {
+    if (loginState.state === 'running' && activeProc?.stdin?.writable && needsManualLoginInput(loginState.output)) {
+      return submitCliLoginInput(address);
+    }
+    throw new Error('现在没有在等这个地址的登录，重新点“开始登录”');
+  }
   let got;
   try { got = new URL(String(address ?? '').trim()); } catch { throw new Error('这不是一个完整的网址，把地址栏里的整个复制过来'); }
   if (got.origin !== want.origin || got.pathname !== want.pathname || !got.search) {
