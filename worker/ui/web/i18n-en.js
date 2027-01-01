@@ -1452,6 +1452,15 @@ window.FleetI18nEn = (() => {
     '英文名，例如 my-shop': 'A name such as my-shop',
     '例如 npm ci': 'For example npm ci',
     '怎么派': 'How to hand out',
+    '优先级': 'Priority',
+    '软件': 'Software',
+    '工具默认': 'Tool default',
+    '额度恢复后自动续接原会话与工作区': 'Resumes original session and workspace when quota resets',
+    'Auto 智能路由': 'Auto smart routing',
+    '仅选 auto 时生效，不覆盖手动指定的模型': 'Applies only to auto; never overrides explicit models',
+    '保留工具（不自动派活）': 'Reserved tools (skip auto-dispatch)',
+    '建议 2': 'Recommended: 2',
+    '超限自动熔断并保留现场（0 = 关闭）': 'Trips and preserves workspace when exceeded (0 = off)',
   };
 
   const THEME_MAP = { '自动': 'Auto', '夜间': 'Dark', '浅色': 'Light', '跟随系统': 'System' };

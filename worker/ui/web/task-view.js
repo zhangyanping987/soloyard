@@ -33,30 +33,40 @@ function nodeIdForPc(pc) {
   return node?.id ?? null;
 }
 
-function formatModelLabel(cli, model, pc = '') {
+function formatModelInfo(cli, model, pc = '') {
   const id = String(model ?? '').trim();
   const nodeId = nodeIdForPc(pc);
   const findName = target => (cli ? (FleetModels.modelsOf(cli, nodeId).find(m => m.id === target)?.name || FleetModels.modelsOf(cli).find(m => m.id === target)?.name || target) : target);
-  if (id && id !== 'default') return findName(id);
+  if (id && id !== 'default') return { text: findName(id), badge: '' };
   const profModel = cli ? nodeProfilesForPc(pc)?.[cli]?.defaultModel : '';
-  if (profModel) return `默认（${findName(profModel)}）`;
+  if (profModel) return { text: findName(profModel), badge: '默认' };
   const def = cli ? (FleetModels.defaultOf(cli, nodeId) ?? FleetModels.defaultOf(cli)) : null;
-  return def?.name ? `软件默认（${def.name}）` : '软件默认（工具自定）';
+  return def?.name ? { text: def.name, badge: '默认' } : { text: '工具自定', badge: '' };
 }
 
-function formatEffortLabel(cli, model, effort, pc = '') {
+function formatModelLabel(cli, model, pc = '') {
+  const { text, badge } = formatModelInfo(cli, model, pc);
+  return badge ? `${text}（${badge}）` : text;
+}
+
+function formatEffortInfo(cli, model, effort, pc = '') {
   const e = String(effort ?? '').trim();
-  if (e) return FleetModels.effortName(e);
+  if (e) return { text: FleetModels.effortName(e), badge: '' };
   const nodeId = nodeIdForPc(pc);
   const prof = cli ? nodeProfilesForPc(pc)?.[cli] : null;
-  if (prof?.effort) return `默认（${FleetModels.effortName(prof.effort)}）`;
+  if (prof?.effort) return { text: FleetModels.effortName(prof.effort), badge: '默认' };
   const effModelId = (model && model !== 'default' ? model : '') || prof?.defaultModel || '';
   const m = cli
     ? (effModelId
       ? (FleetModels.modelsOf(cli, nodeId).find(x => x.id === effModelId) ?? FleetModels.modelsOf(cli).find(x => x.id === effModelId))
       : (FleetModels.defaultOf(cli, nodeId) ?? FleetModels.defaultOf(cli)))
     : null;
-  return m?.effort ? `默认（${FleetModels.effortName(m.effort)}）` : '默认（工具自定）';
+  return m?.effort ? { text: FleetModels.effortName(m.effort), badge: '默认' } : { text: '工具自定', badge: '' };
+}
+
+function formatEffortLabel(cli, model, effort, pc = '') {
+  const { text, badge } = formatEffortInfo(cli, model, effort, pc);
+  return badge ? `${text}（${badge}）` : text;
 }
 
 function nodeProfilesForPc(pc) {
@@ -80,7 +90,8 @@ function inferTaskExecMeta(t) {
   const candidates = !pcRaw
     ? [...new Set(roles.filter(r => (roleId ? (r.id === roleId || (r.aliases ?? []).includes(roleId)) : !['lead', 'gm'].includes(r.id))).map(r => r.nodeName).filter(Boolean))]
     : [];
-  const pcDisplay = pcRaw || (candidates.length ? `自动分配（${candidates.join(' / ')}）` : '自动分配');
+  const pcText = pcRaw || (candidates.length ? candidates.join(' / ') : '自动分配');
+  const pcBadge = !pcRaw && candidates.length ? '自动' : '';
   const pcLookup = pcRaw || candidates[0] || '';
   const roleMatch = roles.find(r => (r.id === roleId || (r.aliases ?? []).includes(roleId)) && (!pcLookup || r.nodeName === pcLookup))
     || roles.find(r => r.id === roleId || (r.aliases ?? []).includes(roleId))
@@ -94,11 +105,45 @@ function inferTaskExecMeta(t) {
   return {
     tag: isDone && (lastNote || dm) ? '执行记录' : '预计配置',
     pc: pcLookup,
-    pcDisplay,
+    pcText,
+    pcBadge,
     cli,
     model,
     effort,
   };
+}
+
+function renderTaskStepperHtml(t) {
+  const steps = ['待做', '执行', '验收', '完成'];
+  let activeIdx = 0;
+  let allDone = false;
+  let isBad = false;
+  let isCancelled = false;
+  if (t.status === 'todo') activeIdx = 0;
+  else if (t.status === 'running') activeIdx = 1;
+  else if (t.status === 'review') activeIdx = 2;
+  else if (t.status === 'done') { activeIdx = 3; allDone = true; }
+  else if (t.status === 'blocked') { activeIdx = t.claim || t.lastRunId ? 1 : 0; isBad = true; }
+  else if (t.status === 'cancelled') isCancelled = true;
+  const items = [];
+  steps.forEach((label, i) => {
+    let cls = '';
+    let text = label;
+    if (isCancelled) {
+      cls = 'muted';
+      if (i === 0) text = '已放弃';
+    } else if (allDone || i < activeIdx) {
+      cls = 'done';
+    } else if (i === activeIdx) {
+      cls = isBad ? 'bad' : 'cur';
+      if (isBad) text = t.question ? '待回答' : '卡住';
+    }
+    items.push(`<span class="step-node ${cls}"><span class="step-dot"></span><span>${esc(text)}</span></span>`);
+    if (i < steps.length - 1) {
+      items.push(`<span class="step-line ${!isCancelled && (allDone || i < activeIdx) ? 'done' : ''}"></span>`);
+    }
+  });
+  return `<div class="task-stepper" aria-label="任务进度">${items.join('')}</div>`;
 }
 
 function renderTaskExecMetaHtml(t, { liveRuns = [], envelope = null } = {}) {
@@ -125,14 +170,17 @@ function renderTaskExecMetaHtml(t, { liveRuns = [], envelope = null } = {}) {
   }
   if (!rows.length) rows.push(inferTaskExecMeta(t));
   const rowHtml = r => {
-    const cell = (k, v) => `<div class="exec-meta-item"><span class="exec-meta-k">${esc(k)}</span><span class="exec-meta-v">${esc(v)}</span></div>`;
+    const modelInfo = formatModelInfo(r.cli, r.model, r.pc);
+    const effortInfo = formatEffortInfo(r.cli, r.model, r.effort, r.pc);
+    const cell = (k, text, badge = '') =>
+      `<div class="exec-meta-item"><span class="exec-meta-k">${esc(k)}</span><span class="exec-meta-v"><span>${esc(text)}</span>${badge ? `<span class="meta-badge">${esc(badge)}</span>` : ''}</span></div>`;
     return `<div class="exec-meta-row">` +
       `<span class="pill exec-meta-tag">${esc(r.tag)}</span>` +
       `<div class="exec-meta-grid">` +
-        cell('设备', r.pcDisplay || r.pc || '自动分配') +
+        cell('设备', r.pcText || r.pc || '自动分配', r.pcBadge || '') +
         cell('软件', r.cli ? cliLabel(r.cli) : '未指定') +
-        cell('模型', formatModelLabel(r.cli, r.model, r.pc)) +
-        cell('思考强度', formatEffortLabel(r.cli, r.model, r.effort, r.pc)) +
+        cell('模型', modelInfo.text, modelInfo.badge) +
+        cell('思考', effortInfo.text, effortInfo.badge) +
       `</div></div>`;
   };
   return `<div class="exec-meta-box">${rows.map(rowHtml).join('')}</div>`;
@@ -477,7 +525,8 @@ function quotaWaitLabel(t) {
 }
 
 const STEP_WORDS = { sent: '派出', start: '开始', done: '交回', blocked: '卡住', redo: '打回', answer: '回答', ask: '提问', again: '系统让它接着改', dropped: '不做了', restored: '放回待做', reassigned: '换人', accept: '验收通过', passUp: '交给总经理', askUser: '要你定' };
-const STEPS_SHOWN = 6;
+const STEP_ICONS = { accept: ['✓', 'ok'], redo: ['↩', 'warn'], blocked: ['!', 'bad'], askUser: ['!', 'bad'], done: ['▶', 'primary'], start: ['▶', 'primary'] };
+const STEPS_SHOWN = 3;
 
 // What happened when, one line each, the newest last.
 function timelineHtml(t) {
@@ -485,10 +534,12 @@ function timelineHtml(t) {
   if (!events.length) return '';
   const row = e => {
     const who = e.who ? FleetPlain.whoText(e.who, { roles: projectRoles(t.repo), cliName: cliLabel }) : '';
-    return `<li><span data-no-i18n>${esc(FleetPlain.clock(e.at))}</span> <b>${STEP_WORDS[e.kind]}</b>` +
+    const [glyph, tone] = STEP_ICONS[e.kind] ?? ['•', ''];
+    const isLong = e.text && e.text.length > 80;
+    return `<li><span class="step-icon ${tone}">${glyph}</span><span data-no-i18n>${esc(FleetPlain.clock(e.at))}</span> <b>${STEP_WORDS[e.kind]}</b>` +
       (who ? ` · <span>${esc(who)}</span>` : '') +
       (e.durMs ? ` · <span>${esc(`用时 ${FleetPlain.spanText(e.durMs)}`)}</span>` : '') +
-      (e.text ? `<div class="step-text" data-no-i18n>${esc(e.text)}</div>` : '') + '</li>';
+      (e.text ? `<div class="step-text${isLong ? ' clamped' : ''}"${isLong ? ' title="点击展开/收起"' : ''} data-no-i18n>${esc(e.text)}</div>` : '') + '</li>';
   };
   const older = events.slice(0, -STEPS_SHOWN);
   return `<h4>经过</h4>` +
@@ -562,7 +613,7 @@ function fixHtml(t, why, pick) {
     : '<div class="hint">现在没有岗位能接：到项目设置里加一个岗位，或者点“不做了”。</div>') + '</div>';
 }
 
-const STATUS_WORDS = { todo: '待做', running: '正在做', review: '做完了，等验收', blocked: '卡住了', done: '已验收', cancelled: '已放弃' };
+const STATUS_WORDS = { todo: '待做', running: '正在做', review: '待验收', blocked: '卡住了', done: '已验收', cancelled: '已放弃' };
 const statusWord = t => (t.status === 'blocked' && t.question ? '有事要问' : STATUS_WORDS[t.status] || t.status);
 const drawnAs = t => JSON.stringify([t.status, t.note, claimId(t), t.question?.text, t.held?.programs]);
 
@@ -609,6 +660,7 @@ async function openTask(repo, id, pick = null) {
   const branch = getProjectMeta(t.repo)?.branch || 'dev';
   const liveRuns = findActiveRunsForTask(repo, id, t.claim?.runId || t.lastRunId || '');
   let html = `<p class="meta">${esc(projectDisplayLabel(t.repo))} · <b>${esc(stText)}</b> · ${esc(taskWho(t) || '谁有空谁做')}</p>`;
+  html += renderTaskStepperHtml(t);
   html += `<div id="dExecMeta">${renderTaskExecMetaHtml(t, { liveRuns })}</div>`;
   const schedChips = renderTaskScheduleChips(t);
   if (schedChips) html += `<div class="meta" style="margin:4px 0 8px;">${schedChips}</div>`;
@@ -624,13 +676,21 @@ async function openTask(repo, id, pick = null) {
   const lines = FleetPlain.noteLines(t.note, lineOpts);
   if (['review', 'blocked'].includes(t.status)) html += `<div id="dAdvice" data-task="${esc(`${t.repo}#${t.id}`)}"></div>`;
   const block = list => `<div class="task-result">${list.map(l => `<div>${esc(l)}</div>`).join('')}</div>`;
-  html += asked.length ? block(asked) : lines.length ? '' : '<div class="task-result">没有说明</div>';
+  const askedText = asked.join('\n');
+  const clampBrief = askedText.length > 150 || asked.length > 3;
+  if (asked.length) {
+    html += clampBrief
+      ? `<div class="task-brief"><div class="task-result clamped">${asked.map(l => `<div>${esc(l)}</div>`).join('')}</div><button type="button" class="brief-toggle" data-brief-toggle>展开全部</button></div>`
+      : block(asked);
+  } else if (!lines.length && !liveRuns.length && !FleetPlain.timeline(t).events.length) {
+    html += '<div class="task-result">没有说明</div>';
+  }
   html += timelineHtml(t);
   if (lines.length > asked.length) html += `<details><summary>看完整记录</summary>${block(lines)}</details>`;
   if (t.claim) html += `<div style="margin:8px 0;"><button type="button" class="sm" data-release-repo="${esc(t.repo)}" data-release-task="${esc(t.id)}" data-release-node="${esc(nodeId)}">放开这个任务</button> <span class="hint">一直没动静时用</span></div>`;
   let lr = {};
   const rid = t.claim?.runId || t.lastRunId;
-  html += `<div id="dRun">${rid ? '<div class="hint">正在读取这次做了什么...</div>' : ''}</div>`;
+  html += `<div id="dRun">${rid ? '<div class="hint">读取执行记录…</div>' : ''}</div>`;
   const canAccept = t.status === 'review';
   if (t.question) {
     html += `<div class="review-box"><b>${esc(FleetPlain.whoText(t.question.by || t.doer, { roles: projectRoles(t.repo) }) || 'AI')} 问：</b><div style="margin:6px 0 10px;">${esc(t.question.text)}</div>` +
@@ -767,6 +827,15 @@ async function openTask(repo, id, pick = null) {
   dBody.querySelectorAll('[data-release-repo]').forEach(btn => {
     btn.onclick = () => releaseTaskClaim(btn.dataset.releaseRepo, Number(btn.dataset.releaseTask), btn.dataset.releaseNode);
   });
+  dBody.querySelector('[data-brief-toggle]')?.addEventListener('click', e => {
+    const btn = e.currentTarget;
+    const box = btn.previousElementSibling;
+    const clamped = box.classList.toggle('clamped');
+    btn.textContent = clamped ? '展开全部' : '收起';
+  });
+  dBody.querySelectorAll('.step-text.clamped').forEach(el => {
+    el.onclick = () => el.classList.toggle('expanded');
+  });
   const chg = document.getElementById('dChanges');
   if (chg) chg.ontoggle = () => { if (chg.open && !chg.dataset.read) { chg.dataset.read = '1'; showChanges(t, chg.querySelector('div')); } };
   const drawer = document.getElementById('drawer');
@@ -799,14 +868,17 @@ async function openTask(repo, id, pick = null) {
     const execEl = document.getElementById('dExecMeta');
     if (execEl) execEl.innerHTML = renderTaskExecMetaHtml(t, { liveRuns, envelope: ev });
   }
-  const testBadge = ev?.localTestExitCode === 0 ? '通过' : ev?.localTestExitCode == null ? '这个项目没设测试' : '没通过';
+  const testChip = ev?.localTestExitCode === 0
+    ? '<span class="pill ok">测试通过 ✓</span>'
+    : ev?.localTestExitCode == null
+      ? '<span class="pill">无测试</span>'
+      : '<span class="pill bad">测试未通过 ✕</span>';
   const liveHtml = !ev ? renderLiveProgressHtml(findActiveRunForTask(repo, id, rid)) : '';
-  const evModelText = ev ? ` · ${formatModelLabel(ev.cli, ev.model, ev.pc)}${ev.effort ? `（${formatEffortLabel(ev.cli, ev.model, ev.effort, ev.pc)}）` : ''}` : '';
   document.getElementById('dRun').innerHTML = ev
-    ? `<div class="banner"><div><b>${esc(roleLabel(ev.role, t.repo))}</b> 在 ${esc(ev.pc)} 上用 ${esc(cliLabel(ev.cli))}${esc(evModelText)} 做的 · 改了 ${esc(ev.filesChanged)} 个文件 · 测试：${esc(testBadge)}` +
-      (ev.summary && ev.summary !== ev.headline ? `<details><summary>AI 的完整说明</summary><div style="white-space:pre-wrap;">${esc(ev.summary)}</div></details>` : '') +
+    ? `<div class="banner"><div><div class="run-metrics"><span class="pill">${esc(`改了 ${ev.filesChanged} 个文件`)}</span>${testChip}</div>` +
+      (ev.summary && ev.summary !== ev.headline ? `<details style="margin-top:6px;"><summary>AI 汇报</summary><div style="white-space:pre-wrap;">${esc(ev.summary)}</div></details>` : '') +
       renderEvidenceBundleHtml(ev.evidence) +
-      (ev.risks?.length ? `<br/>要留意：${esc(ev.risks.join('；'))}` : '') + `</div></div>`
+      (ev.risks?.length ? `<div class="hint" style="margin-top:6px;color:var(--warn);">风险：${esc(ev.risks.join('；'))}</div>` : '') + `</div></div>`
     : (liveHtml || (t.status === 'running' ? '<div class="hint">正在做，做完这里会有说明</div>' : `<div class="hint">这次的记录在 ${esc(nodeName(nodeId))} 上没找到，可能已经清理掉了</div>`));
   const artsEl = document.getElementById('dArts');
   const arts = ev?.artifacts ?? [];

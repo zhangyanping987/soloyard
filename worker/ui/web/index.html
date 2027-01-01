@@ -347,7 +347,7 @@
       <div class="settings-pane" data-settings-pane="models">
         <div class="settings-section">
           <h4>AI 软件与模型列表</h4>
-          <div class="hint">模型名单是每天问工具要来的。优先顺序：任务里选的 → 岗位里选的 → 这里选的 → 工具自己的默认。</div>
+          <div class="chain-strip"><span class="hint">优先级</span><span class="pill">任务</span><span>→</span><span class="pill">岗位</span><span>→</span><span class="pill">软件</span><span>→</span><span class="pill">工具默认</span></div>
           <div id="rmModelProfilesBox" style="display:flex;flex-direction:column;gap:8px;margin-top:6px;"></div>
         </div>
         <div class="settings-section detail-only">
@@ -357,16 +357,15 @@
           </div>
           <div class="field" style="margin:0;">
             <label class="check-line"><input type="checkbox" id="rmResumeCodex" /> 额度恢复后续接 Codex 任务</label>
-            <div class="hint">额度确认恢复后，使用原先的 Codex 会话和工作区继续。</div>
+            <div class="hint">额度恢复后自动续接原会话与工作区</div>
           </div>
           <div class="field" style="margin:0;">
-            <label class="check-line"><input type="checkbox" id="rmAutoRouting" /> Auto 智能路由（仅在显式选择 auto 时自动挑选工具与模型）</label>
-            <div class="hint">不会覆盖任务、岗位、项目或工具里明确指定的模型，也不会影响断点续接的任务。</div>
+            <label class="check-line"><input type="checkbox" id="rmAutoRouting" /> Auto 智能路由</label>
+            <div class="hint">仅选 auto 时生效，不覆盖手动指定的模型</div>
           </div>
           <div class="field" style="margin:0;">
-            <label for="rmReservedClis">保留的 AI 工具（不自动派活，逗号分隔）</label>
+            <label for="rmReservedClis">保留工具（不自动派活）</label>
             <input id="rmReservedClis" placeholder="例如 codex, gemini" />
-            <div class="hint">填在这里的工具会被自动调度跳过，留给你手动使用。</div>
           </div>
         </div>
         <div class="settings-section">
@@ -402,7 +401,7 @@
             <div class="field" style="margin:0;">
               <label for="rmSlots">最多同时做几个任务</label>
               <input id="rmSlots" type="number" min="1" max="16" value="2" />
-              <div class="hint">普通电脑建议 2，开太多容易占满内存。</div>
+              <div class="hint">建议 2</div>
             </div>
             <div class="field" style="margin:0;">
               <label for="rmScheduleMode">默认执行策略</label>
@@ -415,7 +414,7 @@
         </div>
         <div class="settings-section">
           <h4>死循环与异常熔断</h4>
-          <div class="hint">触发后自动停下并保留现场，不会过夜空转烧额度。填 0 表示关闭该项。</div>
+          <div class="hint">超限自动熔断并保留现场（0 = 关闭）</div>
           <div class="settings-grid">
             <div class="field" style="margin:0;">
               <label for="rmGuardRepeat">连续相同报错上限（次）</label>
