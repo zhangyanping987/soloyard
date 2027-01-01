@@ -114,15 +114,15 @@ export async function readLocalMirrorMemory(mirrorPath, branch = 'dev') {
   return null;
 }
 
-export async function loadMemory({ repo, url = null, branch = 'dev', sshKeyPath = null }) {
-  return parseMemory(await readRepoFile({ repo, url, branch, sshKeyPath, file: MEMORY_FILE }));
+export async function loadMemory({ repo, url = null, branch = 'dev', sshKeyPath = null, dataDir = null }) {
+  return parseMemory(await readRepoFile({ repo, url, branch, sshKeyPath, file: MEMORY_FILE, dataDir }));
 }
 
 const VERBS = { add: 'add', propose: 'propose', confirm: 'confirm', edit: 'edit', archive: 'archive', restore: 'restore', enable: 'switch on', disable: 'switch off' };
 
-export async function saveMemoryChange({ repo, url = null, branch = 'dev', sshKeyPath = null, by, change }) {
+export async function saveMemoryChange({ repo, url = null, branch = 'dev', sshKeyPath = null, by, change, dataDir = null }) {
   return await editRepoFile({
-    repo, url, branch, sshKeyPath, file: MEMORY_FILE,
+    repo, url, branch, sshKeyPath, file: MEMORY_FILE, dataDir,
     edit: current => {
       const mem = changeMemory(parseMemory(current), change, { by });
       return { content: formatMemory(mem), message: `memory: ${VERBS[change.action]}`, result: mem };

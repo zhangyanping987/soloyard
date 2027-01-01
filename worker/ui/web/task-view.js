@@ -571,23 +571,50 @@ async function closeHolders(t, btn) {
   });
 }
 
-// Drop, bring back, hand over, stop waiting. The window stays open and shows the result at once.
+// Drop, bring back, hand over, stop waiting. Updates the UI immediately and rolls back on error.
 async function editTask(t, body, btn, said) {
-  await withBusy(btn, '正在改...', async () => {
-    const out = await postJson('/api/tasks/edit', { repo: t.repo, branch: getProjectMeta(t.repo)?.branch || 'dev', task: t.id, seenNote: t.note ?? '', ...body });
-    const status = { 放弃: 'cancelled', 阻塞: 'blocked', 已做: t.status }[out.status] ?? 'todo';
-    const waits = body.action === 'unwait' ? (t.waits ?? []).filter(id => id !== body.waitFor) : t.waits;
-    decidedTasks.set(taskKey(t), {
-      was: t.status, note: t.note, claim: claimId(t), status, at: Date.now(),
-      patch: { note: out.note, waits, waitLoop: null, parallelWait: '', ...(body.action === 'reassign' ? { assignee: body.assignee, targetPc: body.targetPc && t.targetPc ? body.targetPc : t.targetPc, question: status === 'blocked' ? t.question : null } : {}) },
+  const key = taskKey(t);
+  const before = decidedTasks.get(key);
+  if (before?.sending) {
+    showToast(`#${t.id} 正在提交，稍等一下`, 'warn');
+    return;
+  }
+  const now = state.tasks.find(x => taskKey(x) === key) ?? t;
+  const nextStatus = body.action === 'drop' ? 'cancelled'
+    : body.action === 'restore' ? 'todo'
+      : body.action === 'unwait' ? now.status
+        : (now.status === 'blocked' && now.question) ? 'blocked' : 'todo';
+  const optWaits = body.action === 'unwait' ? (now.waits ?? []).filter(id => id !== body.waitFor) : now.waits;
+  const optPatch = {
+    waits: optWaits,
+    ...(body.action === 'unwait' ? { waitLoop: null, parallelWait: '' } : {}),
+    ...(body.action === 'reassign' ? { assignee: body.assignee, targetPc: body.targetPc && now.targetPc ? body.targetPc : now.targetPc, question: nextStatus === 'blocked' ? now.question : null } : {}),
+  };
+  decidedTasks.set(key, { was: now.status, note: now.note, claim: claimId(now), status: nextStatus, at: Date.now(), sending: true, patch: optPatch });
+  state.tasks = withSentTasks(state.tasks);
+  render();
+  const drawer = document.getElementById('drawer');
+  if (drawer.open && drawer.dataset.repo === t.repo && Number(drawer.dataset.taskId) === t.id) openTask(t.repo, t.id);
+  try {
+    const out = await postJson('/api/tasks/edit', { repo: t.repo, branch: getProjectMeta(t.repo)?.branch || 'dev', task: t.id, seenNote: now.note ?? '', ...body });
+    const status = { 放弃: 'cancelled', 阻塞: 'blocked', 已做: now.status }[out.status] ?? 'todo';
+    decidedTasks.set(key, {
+      was: now.status, note: now.note, claim: claimId(now), status, at: Date.now(), sending: false,
+      patch: { note: out.note, waits: optWaits, waitLoop: null, parallelWait: '', ...(body.action === 'reassign' ? { assignee: body.assignee, targetPc: body.targetPc && now.targetPc ? body.targetPc : now.targetPc, question: status === 'blocked' ? now.question : null } : {}) },
     });
     state.tasks = withSentTasks(state.tasks);
     render();
-    const drawer = document.getElementById('drawer');
     if (drawer.open && drawer.dataset.repo === t.repo && Number(drawer.dataset.taskId) === t.id) openTask(t.repo, t.id);
     showToast(said);
     refresh();
-  });
+  } catch (err) {
+    if (before) decidedTasks.set(key, before);
+    else decidedTasks.delete(key);
+    state.tasks = state.tasks.map(x => (taskKey(x) === key ? now : x));
+    render();
+    if (drawer.open && drawer.dataset.repo === t.repo && Number(drawer.dataset.taskId) === t.id) openTask(t.repo, t.id);
+    showToast(`没改成，已退回原样：${err.message}`, 'bad');
+  }
 }
 
 async function dropTask(t, btn) {
@@ -964,7 +991,7 @@ const claimId = t => t.claim?.runId ?? t.claim?.sha ?? '';
 function withSentTasks(tasks) {
   // The stand-ins for tasks just sent come back in when the list on screen is run through here again.
   const read = tasks.filter(t => !t.sentAt);
-  sentTasks = sentTasks.filter(s => Date.now() - s.sentAt < 120_000 && !read.some(t => t.repo === s.repo && t.id === s.id));
+  sentTasks = sentTasks.filter(s => Date.now() - s.sentAt < 120_000 && (s.pendingId || !read.some(t => t.repo === s.repo && t.id === s.id)));
   return [...read, ...sentTasks].map(t => {
     const d = decidedTasks.get(taskKey(t));
     if (!d) return t;
@@ -1050,41 +1077,57 @@ document.getElementById('ntSubmit').onclick = async () => {
   if (reviewMode === 'batch' && !val('ntAssignee')) return showBoxError('ntError', '请选择负责整批复核的岗位');
   if (reviewMode === 'batch' && !depends.length) return showBoxError('ntError', '整批复核需要填写当前任务表中的任务号');
   const picked = FleetModels.read(document.getElementById('ntModelPick'));
-  const btn = document.getElementById('ntSubmit');
-  btn.disabled = true;
-  btn.textContent = '正在派...';
+  const repo = val('ntRepo');
+  const assignee = val('ntAssignee');
+  const note = val('ntNote');
+  const waits = depends.map(Number);
+  const payload = {
+    repo,
+    title,
+    assignee,
+    note,
+    reviewMode,
+    ...(picked.model || picked.effort ? { ...picked, modelCli: val('ntModelCli') } : {}),
+    ...(val('ntWorkPaths') ? { workPaths: val('ntWorkPaths') } : {}),
+    dependsOn: waits,
+    dependsAccepted: checked('ntDependsAccepted'),
+    needs: [['ntNeedGpu', 'gpu'], ['ntNeedComfy', 'comfyui'], ['ntNeedUnity', 'unity'], ['ntNeedRam', 'ram:high']].filter(([id]) => checked(id)).map(([, n]) => n),
+    slots: checked('ntSlotHeavy') ? ['heavy'] : [],
+    parallelGroup: checked('ntParallel') ? 'A' : '',
+    targetNode: val('ntTargetPc'),
+  };
+  const pendingId = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  document.getElementById('newTaskModal').close();
+  sentTasks.push({ id: 0, pendingId, repo, title, status: 'todo', assignee, doer: '', note, waits, sentAt: Date.now(), sending: true });
+  state.tasks = withSentTasks(state.tasks);
+  render();
+  showToast('正在派出…', 'ok');
   try {
     // Always handed out by this console, whichever computer is being looked at; the others pick it up from GitHub.
     const res = await fetch('/api/tasks/add', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        repo: val('ntRepo'),
-        title,
-        assignee: val('ntAssignee'),
-        note: val('ntNote'),
-        reviewMode,
-        ...(picked.model || picked.effort ? { ...picked, modelCli: val('ntModelCli') } : {}),
-        ...(val('ntWorkPaths') ? { workPaths: val('ntWorkPaths') } : {}),
-        dependsOn: depends.map(Number),
-        dependsAccepted: checked('ntDependsAccepted'),
-        needs: [['ntNeedGpu', 'gpu'], ['ntNeedComfy', 'comfyui'], ['ntNeedUnity', 'unity'], ['ntNeedRam', 'ram:high']].filter(([id]) => checked(id)).map(([, n]) => n),
-        slots: checked('ntSlotHeavy') ? ['heavy'] : [],
-        parallelGroup: checked('ntParallel') ? 'A' : '',
-        targetNode: val('ntTargetPc'),
-      }),
-    }).then(async r => ({ ok: r.ok, data: await r.json() }));
-    if (!res.ok) return showBoxError('ntError', res.data.error || '没派出去');
-    document.getElementById('newTaskModal').close();
-    sentTasks.push({ id: res.data.id, repo: val('ntRepo'), title, status: 'todo', assignee: val('ntAssignee'), doer: '', note: val('ntNote'), waits: depends.map(Number), sentAt: Date.now() });
+      body: JSON.stringify(payload),
+    }).then(async r => ({ ok: r.ok, data: await r.json().catch(() => ({})) }));
+    if (!res.ok) {
+      sentTasks = sentTasks.filter(s => s.pendingId !== pendingId);
+      state.tasks = withSentTasks(state.tasks);
+      render();
+      if (!document.getElementById('newTaskModal').open) document.getElementById('newTaskModal').showModal();
+      return showBoxError('ntError', res.data.error || '没派出去');
+    }
+    sentTasks = sentTasks.map(s => (s.pendingId === pendingId
+      ? { id: res.data.id, repo, title, status: 'todo', assignee, doer: '', note, waits, sentAt: Date.now(), sending: false }
+      : s));
     state.tasks = withSentTasks(state.tasks);
     render();
     showToast(res.data.warning ? `#${res.data.id} 已派出去。${res.data.warning}` : `#${res.data.id} 已派出去`, res.data.warning ? 'warn' : 'ok');
-    await refresh();
+    refresh();
   } catch (err) {
+    sentTasks = sentTasks.filter(s => s.pendingId !== pendingId);
+    state.tasks = withSentTasks(state.tasks);
+    render();
+    if (!document.getElementById('newTaskModal').open) document.getElementById('newTaskModal').showModal();
     showBoxError('ntError', err.message);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '派出去';
   }
 };

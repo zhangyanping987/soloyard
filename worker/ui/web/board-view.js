@@ -336,9 +336,9 @@ function render() {
           FleetPlain.sortTasks(filtered, state.sort, { project: t => projectDisplayLabel(t.repo), who: taskWho, time: FleetPlain.timeOf }).map(t => {
             const [sl, sc] = stLabel[t.status] ?? [t.status, ''];
             const hit = (st?.conflicts ?? []).some(c => c.repo === t.repo && c.tasks.includes(t.id));
-            return `<tr data-task-repo="${esc(t.repo)}" data-task-id="${esc(t.id)}">` +
-              `<td style="font-variant-numeric:tabular-nums;color:var(--muted);">${esc(t.id)}</td>` +
-              `<td><span class="pill ${sc}">${esc(sl)}</span></td>` +
+            return `<tr data-task-repo="${esc(t.repo)}" data-task-id="${esc(t.id)}"${t.pendingId ? ' data-pending="1"' : ''}>` +
+              `<td style="font-variant-numeric:tabular-nums;color:var(--muted);">${t.pendingId ? '…' : esc(t.id)}</td>` +
+              `<td><span class="pill ${sc}">${esc(sl)}</span>${t.sending ? ' <span class="pill warn">提交中…</span>' : ''}</td>` +
               `<td><b data-no-i18n>${esc(t.title)}</b></td>` +
               `<td class="hint" title="${esc(t.repo)}">${esc(projectDisplayLabel(t.repo))}</td>` +
               `<td class="hint" title="${esc(t.doer || t.assignee || '')}">${esc(taskWho(t) || '谁有空谁做')}</td>` +
@@ -372,10 +372,11 @@ function render() {
           const notePreview = t.note
             ? String((FleetPlain.noteLines(t.note, { roles: projectRoles(t.repo), cliName: cliLabel }) || []).find(Boolean) ?? '').trim().slice(0, 90)
             : '';
-          return `<div class="card st-${esc(t.status)}" data-task-repo="${esc(t.repo)}" data-task-id="${esc(t.id)}">
+          return `<div class="card st-${esc(t.status)}" data-task-repo="${esc(t.repo)}" data-task-id="${esc(t.id)}"${t.pendingId ? ' data-pending="1"' : ''}>
             ${state.repo === 'ALL' ? `<div class="card-proj-tag">${esc(projectDisplayLabel(t.repo))}</div>` : ''}
-            <div class="card-title" data-no-i18n>#${t.id} ${esc(t.title)}</div>
+            <div class="card-title" data-no-i18n>${t.pendingId ? esc(t.title) : `#${t.id} ${esc(t.title)}`}</div>
             <div class="meta">
+              ${t.sending ? '<span class="pill warn">提交中…</span>' : ''}
               ${t.status === 'cancelled' ? '<span class="pill">已放弃</span>' : ''}
               ${who ? `<span class="pill" title="${esc(t.doer || t.assignee)}">${esc(who)}</span>` : ''}
               ${liveBadge}
@@ -407,7 +408,10 @@ function render() {
   boardEl.querySelectorAll('[data-task-repo]').forEach(card => {
     card.tabIndex = 0;
     card.onkeydown = e => { if (e.key === 'Enter' && e.target === card) card.click(); };
-    card.onclick = () => openTask(card.dataset.taskRepo, Number(card.dataset.taskId));
+    card.onclick = () => {
+      if (card.dataset.pending) return showToast('正在提交，稍等一下', 'warn');
+      openTask(card.dataset.taskRepo, Number(card.dataset.taskId));
+    };
   });
 
   const doc = state.doctor;

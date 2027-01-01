@@ -822,6 +822,27 @@ function orphanedBy(repo, roles) {
   return { tasks, gone: before.filter(r => !roles.some(x => x.id === r.id)).map(r => r.id) };
 }
 
+function patchLocalProjectState(targetNode, savedProj) {
+  if (!savedProj?.repo) return;
+  const upsert = list => {
+    const arr = Array.isArray(list) ? [...list] : [];
+    const idx = arr.findIndex(p => p.repo === savedProj.repo);
+    if (idx >= 0) arr[idx] = { ...arr[idx], ...savedProj };
+    else arr.push(savedProj);
+    return arr;
+  };
+  if (targetNode === 'local' && state.localConfig) {
+    state.localConfig = { ...state.localConfig, projects: upsert(state.localConfig.projects) };
+  }
+  if ((targetNode === state.activeNode || (targetNode === 'local' && state.activeNode === 'local')) && state.config) {
+    state.config = { ...state.config, projects: upsert(state.config.projects) };
+  }
+  if (state.fleet?.nodes?.length) {
+    const node = state.fleet.nodes.find(n => (targetNode === 'local' ? n.isLocal : n.id === targetNode));
+    if (node) node.projects = upsert(node.projects);
+  }
+}
+
 document.getElementById('pmSave').onclick = () => saveProject();
 async function saveProject(replace = false) {
   showBoxError('pmError', '');
@@ -833,6 +854,8 @@ async function saveProject(replace = false) {
   const prepare = !state.editingRepo && document.getElementById('pmPrepare').checked;
   const mergePick = document.getElementById('pmMergeWrap').style.display === 'none' ? '' : document.getElementById('pmMergeBy').value;
   const mergeBy = mergePick !== state.mergeWas ? mergePick : '';
+  const targetNode = state.projectTargetNode;
+  const syncPeers = targetNode === 'local' && hasPeers() && Boolean(document.getElementById('pmSyncPeers')?.checked);
   const orphans = state.editingRepo && !replace ? orphanedBy(repo, roles) : { tasks: [] };
   if (orphans.tasks.length) {
     const list = orphans.tasks.map(t => `#${t.id}`).join('、');
@@ -853,7 +876,7 @@ async function saveProject(replace = false) {
   try {
     const pmRevVal = document.getElementById('pmReviewMode')?.value ?? '';
     const pmMaxVal = document.getElementById('pmMaxRework')?.value.trim() ?? '';
-    const extraPolicy = { ...nodeProject(state.projectTargetNode, repo)?.reviewPolicy };
+    const extraPolicy = { ...nodeProject(targetNode, repo)?.reviewPolicy };
     delete extraPolicy.defaultMode;
     delete extraPolicy.maxRework;
     const reviewPolicy = (pmRevVal || pmMaxVal !== '' || Object.keys(extraPolicy).length)
@@ -867,7 +890,7 @@ async function saveProject(replace = false) {
         return showBoxError('pmError', err.message);
       }
     }
-    const res = await fetch(apiUrl('/api/config/project', state.projectTargetNode), {
+    const res = await fetch(apiUrl('/api/config/project', targetNode), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ repo, displayName, branch, roles, reviewPolicy, setupCommand: document.getElementById('pmSetup').value.trim() }),
@@ -876,33 +899,33 @@ async function saveProject(replace = false) {
       showBoxError('pmError', res.data.error || '保存失败');
       return;
     }
+    patchLocalProjectState(targetNode, res.data.project);
     document.getElementById('projectModal').close();
-    let syncNote = '';
-    let syncWarn = false;
-    if (state.projectTargetNode === 'local' && hasPeers() && document.getElementById('pmSyncPeers')?.checked) {
-      try {
-        const sr = await fetch('/api/peers/sync-projects', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ repo: res.data.project.repo }),
-        }).then(async r => ({ ok: r.ok, data: await r.json() }));
-        if (sr.ok) {
-          syncNote = `，并加到了 ${sr.data.peersOk}/${sr.data.peersTotal} 台电脑`;
-          if (sr.data.peersOk < sr.data.peersTotal) syncWarn = true;
-        } else {
-          syncNote = `，但没能加到其他电脑：${sr.data.error || '未知错误'}`;
-          syncWarn = true;
+    render();
+    if (syncPeers) {
+      showToast(res.data.syncError ? `已保存，但是${res.data.syncError}；正在同步到其他电脑…` : '已保存，正在同步到其他电脑…', res.data.syncError ? 'warn' : 'ok');
+      const savedRepo = res.data.project.repo;
+      (async () => {
+        try {
+          const sr = await fetch('/api/peers/sync-projects', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ repo: savedRepo }),
+          }).then(async r => ({ ok: r.ok, data: await r.json() }));
+          if (sr.ok) {
+            const okAll = sr.data.peersOk >= sr.data.peersTotal;
+            showToast(`已同步到 ${sr.data.peersOk}/${sr.data.peersTotal} 台电脑`, okAll ? 'ok' : 'warn');
+          } else {
+            showToast(`同步到其他电脑失败：${sr.data.error || '未知错误'}`, 'warn');
+          }
+        } catch (se) {
+          showToast(`同步到其他电脑失败：${se.message}`, 'warn');
         }
-      } catch (se) {
-        syncNote = `，但没能加到其他电脑：${se.message}`;
-        syncWarn = true;
-      }
-    }
-    await refresh();
-    if (res.data.syncError) {
-      showToast(`已保存${syncNote}，但是${res.data.syncError}`, 'warn');
+        refresh();
+      })();
     } else {
-      showToast(`已保存${syncNote}`, syncWarn ? 'warn' : 'ok');
+      showToast(res.data.syncError ? `已保存，但是${res.data.syncError}` : '已保存', res.data.syncError ? 'warn' : 'ok');
+      refresh();
     }
   } catch (err) {
     showBoxError('pmError', err.message);

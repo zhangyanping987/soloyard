@@ -8,12 +8,13 @@ window.FleetMemory = (() => {
     const cacheKey = `${repo}@${branch}`;
     let mem = memCache.get(cacheKey) ?? null;
     let error = '';
-    let busy = false;
+    let syncingCount = 0;
+    let writeChain = Promise.resolve();
     let editing = null; // a record's id, or 'new'
 
     const call = async (path, body) => {
       const ac = new AbortController();
-      const timer = setTimeout(() => ac.abort(), 15_000);
+      const timer = setTimeout(() => ac.abort(), body ? 45_000 : 15_000);
       try {
         const res = await fetch(path, {
           ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
@@ -30,6 +31,47 @@ window.FleetMemory = (() => {
       }
     };
 
+    const cloneMem = m => (m ? JSON.parse(JSON.stringify(m)) : null);
+
+    function applyLocal(base, change) {
+      if (!base) return null;
+      const next = cloneMem(base);
+      const nowIso = new Date().toISOString();
+      if (change.action === 'enable') next.enabled = true;
+      else if (change.action === 'disable') next.enabled = false;
+      else if (change.action === 'add') {
+        const text = String(change.text ?? '').replace(/\s+/g, ' ').trim();
+        if (text) {
+          next.records.push({
+            id: `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            status: 'active',
+            text,
+            scope: String(change.scope ?? '').replace(/\s+/g, ' ').trim(),
+            source: '手动添加',
+            proposedBy: '用户',
+            confirmedBy: '用户',
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            history: [],
+          });
+        }
+      } else {
+        const r = next.records.find(x => x.id === change.id);
+        if (r) {
+          if (change.action === 'edit') {
+            if (change.text !== undefined) r.text = String(change.text).replace(/\s+/g, ' ').trim();
+            if (change.scope !== undefined) r.scope = String(change.scope).replace(/\s+/g, ' ').trim();
+          } else if (change.action === 'confirm' || change.action === 'restore') {
+            r.status = 'active';
+          } else if (change.action === 'archive') {
+            r.status = 'archived';
+          }
+          r.updatedAt = nowIso;
+        }
+      }
+      return next;
+    }
+
     async function load() {
       try {
         mem = await call(`/api/memory?${new URLSearchParams({ repo, branch })}`);
@@ -39,19 +81,36 @@ window.FleetMemory = (() => {
       render();
     }
 
-    async function run(change, done) {
-      busy = true;
-      render(true);
-      try {
-        mem = await call('/api/memory/change', { repo, branch, ...change });
+    function run(change, done) {
+      const prevMem = cloneMem(mem);
+      const optimistic = applyLocal(mem, change);
+      if (optimistic) {
+        mem = optimistic;
         memCache.set(cacheKey, mem);
-        error = '';
-        editing = null;
-        toast(done);
-        onChange(repo, mem);
-      } catch (err) { error = err.message; }
-      busy = false;
-      render(Boolean(error));
+      }
+      error = '';
+      editing = null;
+      syncingCount += 1;
+      render();
+      writeChain = writeChain.then(async () => {
+        try {
+          const saved = await call('/api/memory/change', { repo, branch, ...change });
+          mem = saved;
+          memCache.set(cacheKey, mem);
+          error = '';
+          toast(done);
+          onChange(repo, mem);
+        } catch (err) {
+          if (prevMem) {
+            mem = prevMem;
+            memCache.set(cacheKey, mem);
+          }
+          error = err.message;
+        } finally {
+          syncingCount = Math.max(0, syncingCount - 1);
+          render(Boolean(error));
+        }
+      });
     }
 
     const form = (r = {}) => `<div class="mem-form"><textarea data-mem-text rows="2" maxlength="200" aria-label="要记住的结论" placeholder="一句结论，例如：封面统一用 16:9">${esc(r.text)}</textarea>` +
@@ -73,7 +132,8 @@ window.FleetMemory = (() => {
       if (!mem) { box.innerHTML = error ? `<div class="hint" style="color:var(--bad);">没读到：${esc(error)}</div><div class="review-actions"><button type="button" class="sm" data-mem-again>再试一次</button></div>` : '<div class="hint">正在读取...</div>'; const b = box.querySelector('[data-mem-again]'); if (b) b.onclick = () => { error = ''; render(); load(); }; return; }
       const of = s => mem.records.filter(r => r.status === s).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
       const [waiting, active, old] = ['candidate', 'active', 'archived'].map(of);
-      box.innerHTML = (error ? `<div class="hint" style="color:var(--bad);">${esc(error)}</div>` : '') +
+      box.innerHTML = (syncingCount > 0 ? '<div class="hint" style="margin-bottom:6px;">正在同步…</div>' : '') +
+        (error ? `<div class="hint" style="color:var(--bad);">${esc(error)}</div>` : '') +
         (mem.enabled ? '' : '<div class="banner"><div>这个项目关了记忆：新任务不会带上下面这些，AI 也不会再提建议。</div></div>') +
         (waiting.length ? `<h4>AI 建议记住 <span class="col-count">${waiting.length}</span></h4>${waiting.map(row).join('')}` : '') +
         `<h4>已经定下的 <span class="col-count">${active.length}</span></h4>${active.map(row).join('') || '<div class="hint">还没有。定下一件以后都要照着做的事，就记在这里。</div>'}` +
@@ -81,7 +141,6 @@ window.FleetMemory = (() => {
         (old.length ? `<details><summary>停用的 ${old.length} 条</summary>${old.map(row).join('')}</details>` : '') +
         `<label class="check-line mem-switch"><input type="checkbox" data-mem-on ${mem.enabled ? 'checked' : ''}> 新任务自动带上这些，验收时让 AI 提建议</label>`;
       if (typed.text !== undefined && box.querySelector('[data-mem-text]')) { box.querySelector('[data-mem-text]').value = typed.text; box.querySelector('[data-mem-scope]').value = typed.scope; }
-      if (busy) box.querySelectorAll('button, input, textarea').forEach(el => { el.disabled = true; });
       box.querySelectorAll('[data-mem-act]').forEach(b => {
         b.onclick = () => {
           const { memAct: action, memId: id } = b.dataset;

@@ -197,7 +197,7 @@ export async function handleInsightRoutes(req, res, url, route, { runner, port, 
     const own = (runner.config?.projects ?? []).find(p => p.repo === repo);
     const branch = own?.branch ?? (String((change ? body?.branch : url.searchParams.get('branch')) ?? '').trim() || 'dev');
     if (branch.startsWith('-')) return reply(400, { error: '分支名不对' });
-    const where = { repo, url: own?.url ?? null, branch, sshKeyPath: own?.sshKeyPath ?? null };
+    const where = { repo, url: own?.url ?? null, branch, sshKeyPath: own?.sshKeyPath ?? null, dataDir: runner.dataDir };
     const memKey = `${repo}@${branch}`;
     if (!change) {
       if (loadFn === loadMemory && url.searchParams.get('fresh') !== '1') {

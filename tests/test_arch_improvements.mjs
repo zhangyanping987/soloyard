@@ -17,6 +17,8 @@ import { toEnglish } from '../worker/lib/lang.mjs';
 import { scanRecoveryWorkspaces } from '../worker/lib/maintenance.mjs';
 import { buildAutoStartSpec, buildWindowsScheduledTaskPs, chooseBestWindowsDataDir, resolveLiveDbusAddress, WIN_TASK_NAME } from '../worker/lib/platform.mjs';
 import { getRepoVersion, readPackageVersion } from '../worker/lib/upgrade.mjs';
+import { dispatchPlanTask, editPlanTask } from '../worker/lib/tasks-cli.mjs';
+import { FleetRunner } from '../worker/runner.mjs';
 import { createUiServer, summarizeAuditEntries } from '../worker/ui/server.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -328,6 +330,100 @@ test('getRepoVersion and readPackageVersion include appVersion from package.json
     assert.equal(withGit.branch, 'main');
     assert.match(String(withGit.sha), /^[0-9a-f]{7}$/);
     assert.equal(withGit.appVersion, '1.2.3-rc.1');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('dispatchPlanTask and editPlanTask reuse persistent plan-edit cache and heal corrupted cache', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-plan-cache-'));
+  try {
+    const bareDir = path.join(tmp, 'remote.git');
+    const seedDir = path.join(tmp, 'seed');
+    const dataDir = path.join(tmp, 'data');
+    execFileSync('git', ['init', '--bare', '-b', 'dev', bareDir], { stdio: 'ignore' });
+    execFileSync('git', ['init', '-b', 'dev', seedDir], { stdio: 'ignore' });
+    fs.writeFileSync(path.join(seedDir, 'plan.md'), '# Plan\n\n| # | 任务 | 类型 | 状态 | 备注 |\n|---|---|---|---|---|\n');
+    execFileSync('git', ['-C', seedDir, 'add', 'plan.md'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', seedDir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-m', 'init'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', seedDir, 'remote', 'add', 'origin', `file://${bareDir}`], { stdio: 'ignore' });
+    execFileSync('git', ['-C', seedDir, 'push', '-q', 'origin', 'dev'], { stdio: 'ignore' });
+
+    const url = `file://${bareDir}`;
+    const added = await dispatchPlanTask({ repo: 'o/r', url, branch: 'dev', title: 'Cache task', dataDir });
+    assert.equal(added.ok, true);
+    assert.equal(added.id, 1);
+
+    const cacheRoot = path.join(dataDir, 'plan-edit');
+    const entries = fs.readdirSync(cacheRoot);
+    assert.equal(entries.length, 1);
+    const workDir = path.join(cacheRoot, entries[0]);
+    const marker = path.join(workDir, '.git', 'af-reuse-marker');
+    fs.writeFileSync(marker, 'ok');
+
+    const dropped = await editPlanTask({ repo: 'o/r', url, branch: 'dev', id: 1, action: 'drop', note: 'test', dataDir });
+    assert.equal(dropped.ok, true);
+    assert.equal(dropped.status, '放弃');
+    assert.equal(fs.existsSync(marker), true, 'expected persistent cache directory to be reused');
+
+    // Corrupt cached .git/HEAD and confirm automatic self-heal via fresh clone
+    fs.writeFileSync(path.join(workDir, '.git', 'HEAD'), 'not-a-valid-ref\n');
+    const restored = await editPlanTask({ repo: 'o/r', url, branch: 'dev', id: 1, action: 'restore', dataDir });
+    assert.equal(restored.ok, true);
+    assert.equal(restored.status, '未做');
+    assert.equal(fs.existsSync(marker), false, 'expected corrupted cache to be replaced cleanly');
+    assert.match(fs.readFileSync(path.join(workDir, 'plan.md'), 'utf8'), /放回/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('FleetRunner.upsertProject skips blocking evaluateRepo for existing healthy project edits', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-upsert-fast-'));
+  try {
+    const configPath = path.join(tmp, 'worker.json');
+    const dataDir = path.join(tmp, 'data');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(configPath, JSON.stringify({ pc: 'box-a', dataDir, projects: [] }));
+    const runner = new FleetRunner({ configPath });
+
+    let pendingResolve = null;
+    let calls = 0;
+    runner.evaluateRepo = () => {
+      calls += 1;
+      return new Promise(resolve => {
+        pendingResolve = () => resolve({ decisions: [] });
+      });
+    };
+
+    // 1. New project: must await evaluateRepo
+    let newDone = false;
+    const newPromise = runner.upsertProject({ repo: 'o/r', branch: 'dev', roles: [] }).then(r => { newDone = true; return r; });
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(calls, 1);
+    assert.equal(newDone, false);
+    pendingResolve();
+    const newRes = await newPromise;
+    assert.equal(newRes.syncError, null);
+
+    // 2. Existing healthy project edit (same branch/url): returns immediately without awaiting evaluateRepo
+    let editDone = false;
+    const editPromise = runner.upsertProject({ repo: 'o/r', branch: 'dev', displayName: 'Renamed', roles: [] }).then(r => { editDone = true; return r; });
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(calls, 2);
+    assert.equal(editDone, true);
+    const editRes = await editPromise;
+    assert.equal(editRes.syncError, null);
+    pendingResolve();
+
+    // 3. Branch changed: must await evaluateRepo again
+    let branchDone = false;
+    const branchPromise = runner.upsertProject({ repo: 'o/r', branch: 'main', roles: [] }).then(r => { branchDone = true; return r; });
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(calls, 3);
+    assert.equal(branchDone, false);
+    pendingResolve();
+    await branchPromise;
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

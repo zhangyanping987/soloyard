@@ -1,6 +1,7 @@
 // Agent-friendly task dispatch helper for `plan.md` TaskSource.
 // Appends new numbered tasks cleanly and optionally pushes to the target branch using git-engine.mjs
 // (reusing spare-IP failover and saved GitHub token fallback automatically).
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -216,38 +217,66 @@ export async function cloneFiles({ remoteUrl, branch, env, dir, files }) {
   await gitExecAsync(dir, ['checkout', '-q', branch], opts);
 }
 
-// Clone the branch, apply `edit(text) -> { content, message, result }`, and push, re-reading on conflicts.
-async function editPlan({ remoteUrl, branch, env, edit, dryRun = false, file = 'plan.md' }) {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'af-dispatch-'));
+// Clone the branch (or reuse a persistent sparse-checkout cache), apply `edit(text) -> { content, message, result }`, and push, re-reading on conflicts.
+async function editPlan({ remoteUrl, branch, env, edit, dryRun = false, file = 'plan.md', dataDir = null }) {
+  const files = file === 'plan.md' ? PLAN_FILES : [file];
+  const useCache = Boolean(dataDir);
+  const cacheKey = useCache
+    ? crypto.createHash('sha1').update(`${remoteUrl}\0${branch}\0${files.join(',')}`).digest('hex').slice(0, 16)
+    : '';
+  const workDir = useCache
+    ? path.join(dataDir, 'plan-edit', cacheKey)
+    : fs.mkdtempSync(path.join(os.tmpdir(), 'af-dispatch-'));
   try {
-    await runWithNetworkFallbackAsync(extra => cloneFiles({
-      remoteUrl, branch, env: { ...env, ...extra }, dir: tmpDir, files: file === 'plan.md' ? PLAN_FILES : [file],
-    }), remoteUrl);
+    let refreshed = false;
+    if (
+      useCache
+      && fs.existsSync(path.join(workDir, '.git'))
+      && fs.existsSync(path.join(workDir, '.git', 'info', 'sparse-checkout'))
+    ) {
+      try {
+        await runWithNetworkFallbackAsync(async extra => {
+          const opts = { env: { ...env, ...extra, GIT_LFS_SKIP_SMUDGE: '1' }, timeoutMs: 30_000 };
+          await gitExecAsync(workDir, ['fetch', '-q', '--depth', '1', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], opts);
+          await gitExecAsync(workDir, ['reset', '-q', '--hard', `origin/${branch}`], opts);
+          await gitExecAsync(workDir, ['clean', '-fdq'], opts);
+        }, remoteUrl);
+        refreshed = true;
+      } catch {
+        fs.rmSync(workDir, { recursive: true, force: true });
+      }
+    }
+    if (!refreshed) {
+      if (useCache) fs.mkdirSync(path.dirname(workDir), { recursive: true });
+      await runWithNetworkFallbackAsync(extra => cloneFiles({
+        remoteUrl, branch, env: { ...env, ...extra }, dir: workDir, files,
+      }), remoteUrl);
+    }
 
     // Ensure commit succeeds even when global git user.name/email are unset.
-    ensureGitIdentity(tmpDir);
+    ensureGitIdentity(workDir);
 
-    const planPath = path.join(tmpDir, file);
+    const planPath = path.join(workDir, file);
     for (let attempt = 1; ; attempt += 1) {
       if (attempt > 1) {
         await sleep(100 * attempt + Math.floor(Math.random() * 120));
         await runWithNetworkFallbackAsync(async extra => {
           const opts = { env: { ...env, ...extra, GIT_LFS_SKIP_SMUDGE: '1' }, timeoutMs: 30_000 };
-          await gitExecAsync(tmpDir, ['fetch', '-q', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], opts);
-          await gitExecAsync(tmpDir, ['reset', '-q', '--hard', `origin/${branch}`], opts); // may still fetch plan.md itself
+          await gitExecAsync(workDir, ['fetch', '-q', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], opts);
+          await gitExecAsync(workDir, ['reset', '-q', '--hard', `origin/${branch}`], opts); // may still fetch plan.md itself
         }, remoteUrl);
       }
       const current = fs.existsSync(planPath) ? fs.readFileSync(planPath, 'utf8') : '';
-      const { content, message, result } = edit(current, tmpDir);
+      const { content, message, result } = edit(current, workDir);
       if (dryRun) return result;
       if (content === current) return result;
       fs.mkdirSync(path.dirname(planPath), { recursive: true });
       fs.writeFileSync(planPath, content, 'utf8');
-      gitExec(tmpDir, ['add', file], { env });
-      gitExec(tmpDir, ['commit', '-q', '-m', message], { env });
+      gitExec(workDir, ['add', file], { env });
+      gitExec(workDir, ['commit', '-q', '-m', message], { env });
       try {
         await runWithNetworkFallbackAsync(extra => gitExecAsync(
-          tmpDir,
+          workDir,
           ['push', '-q', 'origin', `HEAD:refs/heads/${branch}`],
           { env: { ...env, ...extra }, timeoutMs: 30_000 }
         ), remoteUrl);
@@ -263,18 +292,21 @@ async function editPlan({ remoteUrl, branch, env, edit, dryRun = false, file = '
     if (err?.code === 'ALREADY_REVIEWED') friendly.code = err.code;
     throw friendly;
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    if (!useCache) fs.rmSync(workDir, { recursive: true, force: true });
   }
 }
 
 // One small file of a project, read or changed straight on its working branch.
-export const readRepoFile = ({ repo, url = null, branch = 'dev', sshKeyPath = null, file }) => editPlan({
-  remoteUrl: url || repoToUrl(repo), branch, env: sshEnv(sshKeyPath), file, dryRun: true, edit: current => ({ result: current }),
-});
+export const readRepoFile = ({ repo, url = null, branch = 'dev', sshKeyPath = null, file, dataDir = null }) => {
+  const run = () => editPlan({
+    remoteUrl: url || repoToUrl(repo), branch, env: sshEnv(sshKeyPath), file, dryRun: true, dataDir, edit: current => ({ result: current }),
+  });
+  return dataDir ? withRepoLock(`${repo.trim().toLowerCase()}:${branch}`, run) : run();
+};
 
-export const editRepoFile = ({ repo, url = null, branch = 'dev', sshKeyPath = null, file, edit }) => withRepoLock(
+export const editRepoFile = ({ repo, url = null, branch = 'dev', sshKeyPath = null, file, edit, dataDir = null }) => withRepoLock(
   `${repo.trim().toLowerCase()}:${branch}`,
-  () => editPlan({ remoteUrl: url || repoToUrl(repo), branch, env: sshEnv(sshKeyPath), file, edit }),
+  () => editPlan({ remoteUrl: url || repoToUrl(repo), branch, env: sshEnv(sshKeyPath), file, edit, dataDir }),
 );
 
 // accept: a finished task keeps `已做` and gains the `验收通过` mark the parser reads as done.
@@ -386,10 +418,10 @@ export function editPlanRow(planText, { id, action, note = '', by = '', assignee
   return { content: lines.join(eol), ...found };
 }
 
-export async function editPlanTask({ repo, url = null, branch = 'dev', sshKeyPath = null, id, action, ...rest }) {
+export async function editPlanTask({ repo, url = null, branch = 'dev', sshKeyPath = null, id, action, dataDir = null, ...rest }) {
   return await withRepoLock(`${repo.trim().toLowerCase()}:${branch}`, async () => {
     const out = await editPlan({
-      remoteUrl: url || repoToUrl(repo), branch, env: sshEnv(sshKeyPath),
+      remoteUrl: url || repoToUrl(repo), branch, env: sshEnv(sshKeyPath), dataDir,
       edit: current => {
         const { content, ...result } = editPlanRow(current, { id, action, ...rest });
         return { content, message: `plan: ${action} task #${Number(id)} ${result.title.slice(0, 60)}`, result };
@@ -456,11 +488,11 @@ export function reviewPlanRow(planText, { id, verdict, note = '', reviewer = '',
   return { content: lines.join(eol), title, wasBlocked, already };
 }
 
-export async function reviewPlanTask({ repo, url = null, branch = 'dev', id, verdict, note = '', reviewer = '', assign = null, onlyWaiting = false, expectedNote = null, secondaryReviewer = null, startNow = false, sshKeyPath = null } = {}) {
+export async function reviewPlanTask({ repo, url = null, branch = 'dev', id, verdict, note = '', reviewer = '', assign = null, onlyWaiting = false, expectedNote = null, secondaryReviewer = null, startNow = false, sshKeyPath = null, dataDir = null } = {}) {
   const remoteUrl = url || repoToUrl(repo);
   return await withRepoLock(`${repo.trim().toLowerCase()}:${branch}`, async () => {
     const out = await editPlan({
-      remoteUrl, branch, env: sshEnv(sshKeyPath),
+      remoteUrl, branch, env: sshEnv(sshKeyPath), dataDir,
       edit: current => {
         const { content, title, wasBlocked, already } = reviewPlanRow(current, { id, verdict, note, reviewer, assign, onlyWaiting, expectedNote, secondaryReviewer, startNow });
         const label = { accept: 'accept', redo: 'send back', answer: 'answer the question on', escalate: 'ask the manager about', user: 'ask the user about', secondary: 'request secondary review of' }[verdict];
@@ -511,7 +543,7 @@ export async function dispatchPlanTask({
     }
 
     const out = await editPlan({
-      remoteUrl, branch, env, dryRun,
+      remoteUrl, branch, env, dryRun, dataDir,
       edit: (current, dir) => {
         const { id, row, content } = appendPlanTask(current, {
           usedIds: highestArchivedId(dir), title, type, assignee, note, dependsOn, dependsAccepted, reviewMode, model, modelCli, effort, workPaths, parallelGroup, needs, slots, targetNode,
@@ -529,9 +561,9 @@ export async function dispatchPlanTask({
   });
 }
 
-export async function askPlanTask({ repo, url = null, branch = 'dev', id, sshKeyPath = null, ...ask } = {}) {
+export async function askPlanTask({ repo, url = null, branch = 'dev', id, sshKeyPath = null, dataDir = null, ...ask } = {}) {
   return await withRepoLock(`${repo.trim().toLowerCase()}:${branch}`, () => editPlan({
-    remoteUrl: url || repoToUrl(repo), branch, env: sshEnv(sshKeyPath),
+    remoteUrl: url || repoToUrl(repo), branch, env: sshEnv(sshKeyPath), dataDir,
     edit: current => {
       const { content, title } = askPlanRow(current, { id, ...ask });
       return { content, message: `plan: question on task #${Number(id)} ${title.slice(0, 60)}`, result: { title } };

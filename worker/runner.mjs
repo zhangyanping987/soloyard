@@ -2123,6 +2123,7 @@ export class FleetRunner {
   async upsertProject(input = {}) {
     input = { ...input, url: this.codeUrl(String(input.repo ?? '').trim()) };
     const knownClis = this.adapters?.size > 0 ? [...this.adapters.keys()] : null;
+    const prevMap = new Map((this.config.projects ?? []).map(p => [p.repo, { branch: p.branch ?? 'dev', url: p.url ?? '' }]));
     const { project } = this._commitConfig(next => applyProjectUpsert(next, { ...input, knownClis }));
     const { repo } = project;
     this.codeStore.sync();
@@ -2130,6 +2131,13 @@ export class FleetRunner {
       this.reloadTrigger();
     }
     this._emit('config_updated', { config: this.getSanitizedConfig() });
+
+    const prev = prevMap.get(repo);
+    const sameHealthySource = Boolean(prev && prev.branch === (project.branch ?? 'dev') && prev.url === (project.url ?? '') && !this._evalErrors?.has(repo));
+    if (sameHealthySource && input.waitForSync !== true) {
+      this.evaluateRepo(repo).catch(() => {});
+      return { project, syncError: null };
+    }
 
     let syncError = null;
     try {

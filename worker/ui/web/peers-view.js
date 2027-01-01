@@ -1185,9 +1185,14 @@ document.getElementById('rmSave').onclick = async () => {
       return;
     }
     const changed = (state.config?.trigger?.mode ?? 'direct') !== mode;
+    if (res.data?.config) {
+      state.config = res.data.config;
+      if (state.activeNode === 'local' || state.activeNode === 'ALL') state.localConfig = res.data.config;
+    }
     document.getElementById('relayModal').close();
-    await refresh();
+    render();
     showToast(!changed ? '已保存' : mode === 'bell-sse' ? '已保存，正在连接云服务器' : '已改成自己定时看');
+    refresh();
   } catch (err) {
     showBoxError('rmError', err.message);
   } finally {
@@ -1227,7 +1232,10 @@ document.getElementById('btnPause').onclick = () => setPaused(state.activeNode, 
 document.getElementById('btnPauseMenu').onclick = () => document.getElementById('btnPause').click();
 document.getElementById('btnResync').onclick = async () => {
   const btn = document.getElementById('btnResync');
+  const prevText = btn.textContent;
   btn.disabled = true;
+  btn.textContent = '刷新中...';
+  setSwitchProgress('start');
   try {
     if (state.activeNode === 'ALL') {
       await refresh({ fresh: true });
@@ -1247,5 +1255,7 @@ document.getElementById('btnResync').onclick = async () => {
     showToast(err.message, 'bad');
   } finally {
     btn.disabled = false;
+    btn.textContent = prevText;
+    setSwitchProgress('done');
   }
 };

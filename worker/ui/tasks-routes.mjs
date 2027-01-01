@@ -49,6 +49,7 @@ export async function handleTaskRoutes(req, res, url, route, { runner, dataDir, 
         reviewer: reviewer || '用户',
         ...(body?.startNow === true ? { startNow: true } : {}),
         sshKeyPath: proj?.sshKeyPath ?? null,
+        dataDir: runner?.dataDir ?? dataDir ?? null,
       });
       runner?._writeAudit?.({
         event: 'task_review',
@@ -80,6 +81,7 @@ export async function handleTaskRoutes(req, res, url, route, { runner, dataDir, 
         repo, url: proj?.url ?? runner?.codeUrl?.(repo) ?? null, branch: String(body?.branch ?? proj?.branch ?? 'dev').trim() || 'dev', sshKeyPath: proj?.sshKeyPath ?? null,
         id, action: body?.action, note: String(body?.note ?? ''), by, assignee: String(body?.assignee ?? ''), targetPc: String(body?.targetPc ?? ''), waitFor: body?.waitFor ?? null,
         seenNote: typeof body?.seenNote === 'string' ? body.seenNote : null,
+        dataDir: runner?.dataDir ?? dataDir ?? null,
       });
       if (!out.already) {
         runner?._writeAudit?.({

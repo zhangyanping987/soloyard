@@ -194,10 +194,12 @@ async function doAccount(key) {
   if (key === 'quota') return accountStep(key, () => postJson(path('/api/accounts/check'), { cli, accountId: id, mode: 'quota' }), d => (d.ok ? { cls: 'ok', text: '额度已更新' } : { text: '这次没读到额度，显示的还是上次的' }));
   if (key === 'models') return accountStep(key, () => postJson(path('/api/config/adapter/info'), { name: cli }), () => (currentAcct().c.info?.error ? { text: '这次没读到，显示的还是上次的' } : { cls: 'ok', text: '读好了' }));
   if (key === 'usual') {
-    let config;
-    try {
-      config = await fetch(path('/api/config')).then(r => r.json());
-    } catch { return accountStep(key, () => { throw new Error('没读到现在的设置，再试一次'); }); }
+    let config = node === 'local' ? state.localConfig : (node === state.activeNode ? state.config : null);
+    if (!config) {
+      try {
+        config = await fetch(path('/api/config')).then(r => r.json());
+      } catch { return accountStep(key, () => { throw new Error('没读到现在的设置，再试一次'); }); }
+    }
     const now = config.modelProfiles?.[cli] ?? {};
     const saved = await openAsk({
       title: `${cliLabel(cli)} 平时用哪个模型`, okText: '保存',
@@ -209,6 +211,7 @@ async function doAccount(key) {
         const all = { ...config.modelProfiles, [cli]: next };
         if (!Object.keys(next).some(k => (Array.isArray(next[k]) ? next[k].length : next[k]))) delete all[cli];
         await postJson(path('/api/config/relay'), { modelProfiles: Object.keys(all).length ? all : null });
+        config.modelProfiles = Object.keys(all).length ? all : {};
         return true;
       },
     });
