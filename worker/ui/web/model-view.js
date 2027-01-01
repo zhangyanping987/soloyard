@@ -12,32 +12,47 @@ const FleetModels = (() => {
     return [...byId.values()];
   };
   const defaultOf = (cli, node) => toolsOf(cli, node).flatMap(t => t.info?.models ?? []).find(m => m.isDefault);
+  const profileOf = (cli, node) => {
+    if (node && node !== 'local') {
+      const n = (state.fleet?.nodes ?? []).find(x => x.id === node || x.name === node || x.status?.pc === node);
+      if (n?.config?.modelProfiles?.[cli]) return n.config.modelProfiles[cli];
+    }
+    return state.localConfig?.modelProfiles?.[cli] ?? null;
+  };
+  const nameForId = (cli, node, id) => (id ? (modelsOf(cli, node).find(m => m.id === id)?.name || id) : '');
   const modelText = m => [m.name || m.id, m.rate ? `积分 ${m.rate}` : ''].filter(Boolean).join(' · ');
 
-  function modelOptions(cli, node, value, inherit) {
+  function modelOptions(cli, node, value, inherit, fallbackModel = '') {
     const list = modelsOf(cli, node);
     const def = defaultOf(cli, node);
     const known = !value || list.some(m => m.id === value);
-    return `<option value="">${esc(inherit)}${def && inherit === '默认模型' ? `（${esc(def.name)}）` : ''}</option>` +
+    const resolvedName = fallbackModel
+      ? nameForId(cli, node, fallbackModel)
+      : (inherit !== '默认模型' && profileOf(cli, node)?.defaultModel)
+        ? nameForId(cli, node, profileOf(cli, node).defaultModel)
+        : (def?.name || '');
+    const hint = inherit !== '不换' && resolvedName ? `（${esc(resolvedName)}）` : '';
+    return `<option value="">${esc(inherit)}${hint}</option>` +
       list.map(m => `<option value="${esc(m.id)}" ${m.id === value ? 'selected' : ''}>${esc(modelText(m))}</option>`).join('') +
       `<option value="${OWN}" ${known ? '' : 'selected'}>自己填模型名...</option>`;
   }
 
   // Tools and models differ in what they take; one that cannot be told how hard to think gets no box at all.
-  function effortOptions(cli, node, model, value) {
+  function effortOptions(cli, node, model, value, fallbackEffort = '') {
     const tools = toolsOf(cli, node);
     if (!tools.some(t => t.efforts?.length) || (!model && tools.some(t => t.effortNeedsModel))) return '';
     const m = model ? modelsOf(cli, node).find(x => x.id === model) : defaultOf(cli, node);
     const levels = m?.efforts?.length ? m.efforts : tools.find(t => t.efforts?.length).efforts;
-    return `<option value="">思考强度：默认${m?.effort ? `（${esc(EFFORTS[m.effort] ?? m.effort)}）` : ''}</option>` +
+    const effDefault = fallbackEffort || (!model && profileOf(cli, node)?.effort) || m?.effort || '';
+    return `<option value="">思考强度：默认${effDefault ? `（${esc(EFFORTS[effDefault] ?? effDefault)}）` : ''}</option>` +
       levels.map(e => `<option value="${esc(e)}" ${e === value ? 'selected' : ''}>思考强度：${esc(EFFORTS[e] ?? e)}</option>`).join('');
   }
 
-  function html({ cli, node = null, model = '', effort = '', inherit = '默认模型', withEffort = true }) {
+  function html({ cli, node = null, model = '', effort = '', inherit = '默认模型', withEffort = true, fallbackModel = '', fallbackEffort = '' }) {
     const known = !model || modelsOf(cli, node).some(m => m.id === model);
-    const efforts = withEffort ? effortOptions(cli, node, model, effort) : '';
-    return `<span class="model-pick" data-cli="${esc(cli)}" data-node="${esc(node ?? '')}" data-inherit="${esc(inherit)}" ${withEffort ? '' : 'data-no-effort'}>` +
-      `<select class="mp-model" aria-label="模型">${modelOptions(cli, node, model, inherit)}</select>` +
+    const efforts = withEffort ? effortOptions(cli, node, model, effort, fallbackEffort) : '';
+    return `<span class="model-pick" data-cli="${esc(cli)}" data-node="${esc(node ?? '')}" data-inherit="${esc(inherit)}" data-fb-model="${esc(fallbackModel)}" data-fb-effort="${esc(fallbackEffort)}" ${withEffort ? '' : 'data-no-effort'}>` +
+      `<select class="mp-model" aria-label="模型">${modelOptions(cli, node, model, inherit, fallbackModel)}</select>` +
       `<input class="mp-own" aria-label="模型名" placeholder="模型名" value="${known ? '' : esc(model)}" ${known ? 'hidden' : ''} />` +
       `<select class="mp-effort" aria-label="思考强度" ${efforts ? '' : 'hidden'}>${efforts}</select></span>`;
   }
@@ -59,7 +74,7 @@ const FleetModels = (() => {
     if (el.hasAttribute('data-no-effort')) return;
     const eff = el.querySelector('.mp-effort');
     const now = read(el);
-    eff.innerHTML = effortOptions(el.dataset.cli, el.dataset.node || null, now.model, now.effort);
+    eff.innerHTML = effortOptions(el.dataset.cli, el.dataset.node || null, now.model, now.effort, el.dataset.fbEffort || '');
     eff.hidden = !eff.innerHTML;
   });
 
@@ -75,5 +90,5 @@ const FleetModels = (() => {
         : `<div class="hint">${esc(i?.error ?? '还没读过，点“重新读”')}</div>`) + '</section>';
   }
 
-  return { html, read, infoHtml, modelsOf, effortName: e => EFFORTS[e] ?? e };
+  return { html, read, infoHtml, modelsOf, defaultOf, effortName: e => EFFORTS[e] ?? e };
 })();

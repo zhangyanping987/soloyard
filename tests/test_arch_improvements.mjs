@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { reviewSelectionRole } from '../worker/lib/ai-review.mjs';
 import { cancelCliLogin, getCliLoginStatus, needsManualLoginInput, startCliLogin, submitCliLoginInput } from '../worker/lib/cli-auth.mjs';
+import { applyLocalCliDefaults, readCodexLocalDefaults } from '../worker/lib/cli-info.mjs';
 import { applyRelayUpdate, sanitizeWorkerConfig } from '../worker/lib/config-store.mjs';
 import { recoveryAlert } from '../worker/lib/doctor.mjs';
 import { buildEnvelope, signEnvelope, verifyEnvelopeSignature } from '../worker/lib/envelope.mjs';
@@ -265,4 +266,34 @@ test('buildEnvelope preserves effort when set, omits it when empty, and signs cl
   assert.equal('effort' in withoutEffort, false);
   withoutEffort.signature = signEnvelope(withoutEffort, 'sec-1');
   assert.equal(verifyEnvelopeSignature(withoutEffort, 'sec-1').ok, true);
+});
+
+test('readCodexLocalDefaults and applyLocalCliDefaults read top-level Codex defaults only', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-codex-cfg-'));
+  try {
+    fs.mkdirSync(path.join(tmp, '.codex'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, '.codex', 'config.toml'), [
+      'model = "gpt-6.3-astra"',
+      'model_reasoning_effort = "medium"',
+      '[profiles.other]',
+      'model = "should-be-ignored"',
+      'model_reasoning_effort = "max"',
+    ].join('\n'));
+    assert.deepEqual(readCodexLocalDefaults(tmp), { model: 'gpt-6.3-astra', effort: 'medium' });
+
+    const enriched = applyLocalCliDefaults('codex', [
+      { id: 'gpt-6.3-astra', name: 'GPT-6.3-Astra', efforts: ['low', 'medium', 'high'], effort: 'low' },
+      { id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol' },
+    ], { homeDir: tmp });
+    assert.equal(enriched[0].isDefault, true);
+    assert.equal(enriched[0].effort, 'medium');
+    assert.equal(enriched[1].isDefault, undefined);
+
+    const inserted = applyLocalCliDefaults('codex', [{ id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol' }], { homeDir: tmp });
+    assert.equal(inserted[0].id, 'gpt-6.3-astra');
+    assert.equal(inserted[0].isDefault, true);
+    assert.equal(inserted[0].effort, 'medium');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

@@ -362,10 +362,26 @@ async function openProjectModal(repoToEdit = null, nodeId = null) {
   if (dnEl) dnEl.value = proj?.displayName ?? '';
   document.getElementById('pmBranch').value = proj?.branch ?? 'dev';
   document.getElementById('pmSetup').value = (proj?.setupCommand ?? []).map(a => (/\s/.test(a) ? `"${a}"` : a)).join(' ');
+  const globalRp = state.config?.reviewPolicy ?? state.localConfig?.reviewPolicy ?? {};
+  const modeNames = {
+    auto: '负责人先验，拿不准交总经理',
+    'auto+batch': '负责人先验，拿不准交总经理',
+    manager: '总经理直接验收',
+    manual: '由我验收',
+  };
+  const globalModeLabel = modeNames[globalRp.defaultMode] ?? modeNames.auto;
+  const globalMax = Number.isFinite(Number(globalRp.maxRework)) && Number(globalRp.maxRework) >= 0 ? Number(globalRp.maxRework) : 2;
   const pmRev = document.getElementById('pmReviewMode');
-  if (pmRev) pmRev.value = proj?.reviewPolicy?.defaultMode ?? '';
+  if (pmRev) {
+    const defOpt = pmRev.querySelector('option[value=""]');
+    if (defOpt) defOpt.textContent = `跟随全局默认（${globalModeLabel}）`;
+    pmRev.value = proj?.reviewPolicy?.defaultMode ?? '';
+  }
   const pmMax = document.getElementById('pmMaxRework');
-  if (pmMax) pmMax.value = proj?.reviewPolicy?.maxRework ?? '';
+  if (pmMax) {
+    pmMax.placeholder = `跟随全局（${globalMax} 次）`;
+    pmMax.value = proj?.reviewPolicy?.maxRework ?? '';
+  }
   document.getElementById('pmDelete').style.display = here ? 'inline-flex' : 'none';
   document.getElementById('pmMove').style.display = here && hasPeers() && isLocalExecutiveNode() ? 'inline-flex' : 'none';
   document.getElementById('pmExport').style.display = here ? 'inline-flex' : 'none';

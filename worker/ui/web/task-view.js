@@ -26,16 +26,37 @@ function findActiveRunForTask(repo, taskId, runId = '') {
   return list[0] ?? null;
 }
 
-function formatModelLabel(cli, model) {
-  const id = String(model ?? '').trim();
-  if (!id || id === 'default') return '软件默认';
-  const hit = cli ? FleetModels.modelsOf(cli).find(m => m.id === id) : null;
-  return hit?.name || id;
+function nodeIdForPc(pc) {
+  if (!pc) return null;
+  if (state.localConfig?.pc === pc || state.status?.pc === pc || pc === 'local') return 'local';
+  const node = (state.fleet?.nodes ?? []).find(n => n.id === pc || n.name === pc || n.status?.pc === pc);
+  return node?.id ?? null;
 }
 
-function formatEffortLabel(effort) {
+function formatModelLabel(cli, model, pc = '') {
+  const id = String(model ?? '').trim();
+  const nodeId = nodeIdForPc(pc);
+  const findName = target => (cli ? (FleetModels.modelsOf(cli, nodeId).find(m => m.id === target)?.name || FleetModels.modelsOf(cli).find(m => m.id === target)?.name || target) : target);
+  if (id && id !== 'default') return findName(id);
+  const profModel = cli ? nodeProfilesForPc(pc)?.[cli]?.defaultModel : '';
+  if (profModel) return `默认（${findName(profModel)}）`;
+  const def = cli ? (FleetModels.defaultOf(cli, nodeId) ?? FleetModels.defaultOf(cli)) : null;
+  return def?.name ? `软件默认（${def.name}）` : '软件默认（工具自定）';
+}
+
+function formatEffortLabel(cli, model, effort, pc = '') {
   const e = String(effort ?? '').trim();
-  return e ? FleetModels.effortName(e) : '默认';
+  if (e) return FleetModels.effortName(e);
+  const nodeId = nodeIdForPc(pc);
+  const prof = cli ? nodeProfilesForPc(pc)?.[cli] : null;
+  if (prof?.effort) return `默认（${FleetModels.effortName(prof.effort)}）`;
+  const effModelId = (model && model !== 'default' ? model : '') || prof?.defaultModel || '';
+  const m = cli
+    ? (effModelId
+      ? (FleetModels.modelsOf(cli, nodeId).find(x => x.id === effModelId) ?? FleetModels.modelsOf(cli).find(x => x.id === effModelId))
+      : (FleetModels.defaultOf(cli, nodeId) ?? FleetModels.defaultOf(cli)))
+    : null;
+  return m?.effort ? `默认（${FleetModels.effortName(m.effort)}）` : '默认（工具自定）';
 }
 
 function nodeProfilesForPc(pc) {
@@ -54,20 +75,26 @@ function inferTaskExecMeta(t) {
   const dm = doerStr.match(/^([^@\s]+)@([^\s]+)$/);
   const isDone = ['review', 'done'].includes(t.status);
   const roleId = t.claim?.role || (isDone && lastNote ? lastNote[1] : '') || dm?.[1] || t.assignee || '';
-  const pc = t.claim?.pc || (isDone && lastNote ? lastNote[2] : '') || dm?.[2] || t.targetPc || '';
+  const pcRaw = t.claim?.pc || (isDone && lastNote ? lastNote[2] : '') || dm?.[2] || t.targetPc || '';
   const roles = projectRoles(t.repo);
-  const roleMatch = roles.find(r => (r.id === roleId || (r.aliases ?? []).includes(roleId)) && (!pc || r.nodeName === pc))
+  const candidates = !pcRaw
+    ? [...new Set(roles.filter(r => (roleId ? (r.id === roleId || (r.aliases ?? []).includes(roleId)) : !['lead', 'gm'].includes(r.id))).map(r => r.nodeName).filter(Boolean))]
+    : [];
+  const pcDisplay = pcRaw || (candidates.length ? `自动分配（${candidates.join(' / ')}）` : '自动分配');
+  const pcLookup = pcRaw || candidates[0] || '';
+  const roleMatch = roles.find(r => (r.id === roleId || (r.aliases ?? []).includes(roleId)) && (!pcLookup || r.nodeName === pcLookup))
     || roles.find(r => r.id === roleId || (r.aliases ?? []).includes(roleId))
     || null;
   const cli = (isDone && lastNote?.[3] ? lastNote[3].trim() : '') || t.modelCli || roleMatch?.cli || '';
-  const profiles = nodeProfilesForPc(pc || roleMatch?.nodeName);
+  const profiles = nodeProfilesForPc(pcLookup || roleMatch?.nodeName);
   const primary = !roleMatch?.cli || !cli || roleMatch.cli === cli;
   const taskMatchesCli = t.modelCli ? t.modelCli === cli : primary;
   const model = (taskMatchesCli && t.model) || (primary && roleMatch?.model) || profiles?.[cli]?.defaultModel || '';
   const effort = (taskMatchesCli && t.effort) || (primary && roleMatch?.effort) || profiles?.[cli]?.effort || '';
   return {
     tag: isDone && (lastNote || dm) ? '执行记录' : '预计配置',
-    pc,
+    pc: pcLookup,
+    pcDisplay,
     cli,
     model,
     effort,
@@ -102,10 +129,10 @@ function renderTaskExecMetaHtml(t, { liveRuns = [], envelope = null } = {}) {
     return `<div class="exec-meta-row">` +
       `<span class="pill exec-meta-tag">${esc(r.tag)}</span>` +
       `<div class="exec-meta-grid">` +
-        cell('设备', r.pc || '自动分配') +
+        cell('设备', r.pcDisplay || r.pc || '自动分配') +
         cell('软件', r.cli ? cliLabel(r.cli) : '未指定') +
-        cell('模型', formatModelLabel(r.cli, r.model)) +
-        cell('思考强度', formatEffortLabel(r.effort)) +
+        cell('模型', formatModelLabel(r.cli, r.model, r.pc)) +
+        cell('思考强度', formatEffortLabel(r.cli, r.model, r.effort, r.pc)) +
       `</div></div>`;
   };
   return `<div class="exec-meta-box">${rows.map(rowHtml).join('')}</div>`;
@@ -639,7 +666,7 @@ async function openTask(repo, id, pick = null) {
         `<option value="intervene">临时帮忙</option>` +
       `</select>` +
     `</div>` +
-    `<div id="ivModelPick" class="detail-only" style="margin-bottom:8px;">${FleetModels.html({ cli: ivCliChoices[0]?.value ?? '', node: nodeId })}</div>` +
+    `<div id="ivModelPick" class="detail-only" style="margin-bottom:8px;">${FleetModels.html({ cli: ivCliChoices[0]?.value ?? '', node: nodeId, fallbackModel: ivRole?.model ?? '', fallbackEffort: ivRole?.effort ?? '' })}</div>` +
     `<textarea id="ivInstruction" rows="3" placeholder="告诉它哪里有问题、要怎么做" style="margin-bottom:8px;"></textarea>` +
     `<label class="hint" style="display:flex;gap:6px;align-items:center;margin-bottom:10px;">` +
       `<input type="checkbox" id="ivForceRelease" ${autoForceRel ? 'checked' : ''} /> 有电脑正在做也马上换人` +
@@ -681,7 +708,11 @@ async function openTask(repo, id, pick = null) {
   });
   const runIvBtn = document.getElementById('btnRunIntervene');
   if (runIvBtn) {
-    document.getElementById('ivCli').onchange = e => { document.getElementById('ivModelPick').innerHTML = FleetModels.html({ cli: e.target.value, node: nodeId }); };
+    document.getElementById('ivCli').onchange = e => {
+      const r = projRoles.find(x => x.id === document.getElementById('ivRole').value);
+      const same = r?.cli === e.target.value;
+      document.getElementById('ivModelPick').innerHTML = FleetModels.html({ cli: e.target.value, node: nodeId, fallbackModel: same ? r?.model ?? '' : '', fallbackEffort: same ? r?.effort ?? '' : '' });
+    };
     runIvBtn.onclick = async () => {
       const forceRelease = document.getElementById('ivForceRelease').checked;
       if (forceRelease && !await askConfirm('马上换人？', '如果现在有电脑正在做，它的成果不会被采用。', { okText: '换人', danger: true })) {
@@ -770,7 +801,7 @@ async function openTask(repo, id, pick = null) {
   }
   const testBadge = ev?.localTestExitCode === 0 ? '通过' : ev?.localTestExitCode == null ? '这个项目没设测试' : '没通过';
   const liveHtml = !ev ? renderLiveProgressHtml(findActiveRunForTask(repo, id, rid)) : '';
-  const evModelText = ev ? ` · ${formatModelLabel(ev.cli, ev.model)}${ev.effort ? `（${formatEffortLabel(ev.effort)}）` : ''}` : '';
+  const evModelText = ev ? ` · ${formatModelLabel(ev.cli, ev.model, ev.pc)}${ev.effort ? `（${formatEffortLabel(ev.cli, ev.model, ev.effort, ev.pc)}）` : ''}` : '';
   document.getElementById('dRun').innerHTML = ev
     ? `<div class="banner"><div><b>${esc(roleLabel(ev.role, t.repo))}</b> 在 ${esc(ev.pc)} 上用 ${esc(cliLabel(ev.cli))}${esc(evModelText)} 做的 · 改了 ${esc(ev.filesChanged)} 个文件 · 测试：${esc(testBadge)}` +
       (ev.summary && ev.summary !== ev.headline ? `<details><summary>AI 的完整说明</summary><div style="white-space:pre-wrap;">${esc(ev.summary)}</div></details>` : '') +
@@ -813,7 +844,10 @@ function refreshNtModelTools() {
   const sel = document.getElementById('ntModelCli');
   sel.innerHTML = '<option value="">按岗位的设置</option>' + clis.map(c => `<option value="${esc(c)}">${esc(cliLabel(c))}</option>`).join('');
   sel.onchange = () => {
-    document.getElementById('ntModelPick').innerHTML = sel.value ? FleetModels.html({ cli: sel.value, inherit: '按岗位的设置' }) : '<div class="hint">先在左边选 AI</div>';
+    const pickedRole = roles.find(r => r.id === role && (!sel.value || r.cli === sel.value));
+    document.getElementById('ntModelPick').innerHTML = sel.value
+      ? FleetModels.html({ cli: sel.value, inherit: '按岗位的设置', fallbackModel: pickedRole?.model ?? '', fallbackEffort: pickedRole?.effort ?? '' })
+      : '<div class="hint">先在左边选 AI</div>';
   };
   sel.onchange();
 }

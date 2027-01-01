@@ -1,6 +1,8 @@
 // What each AI tool says about itself: its models, how hard they can think, plan, versions. Every tool knows different
 // things, so a plugin says which command to ask and where the answer is; what a tool does not tell is simply left out.
 // Only the listed fields are kept: no account names, no conversations.
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { normalizeEffort, normalizeModelId } from './model-policy.mjs';
 import { parseJsonLoose } from './json-loose.mjs';
@@ -66,6 +68,47 @@ export function parseFacts(spec, output) {
 
 export const canReadCliInfo = cli => Boolean(toolOf(cli)?.models || toolOf(cli)?.facts?.length);
 
+export function readCodexLocalDefaults(homeDir = os.homedir()) {
+  try {
+    const file = path.join(homeDir, '.codex', 'config.toml');
+    if (!fs.existsSync(file)) return { model: '', effort: '' };
+    const text = fs.readFileSync(file, 'utf8');
+    let model = '';
+    let effort = '';
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      if (line.startsWith('[')) break; // top-level keys only
+      const m = line.match(/^(model|model_reasoning_effort)\s*=\s*(?:"([^"]+)"|'([^']+)')/);
+      if (!m) continue;
+      const val = (m[2] ?? m[3] ?? '').trim();
+      if (m[1] === 'model') {
+        try { model = normalizeModelId(val); } catch { /* ignore */ }
+      } else {
+        effort = normalizeEffort(val) ?? '';
+      }
+    }
+    return { model, effort };
+  } catch {
+    return { model: '', effort: '' };
+  }
+}
+
+export function applyLocalCliDefaults(cli, models = [], { homeDir = os.homedir() } = {}) {
+  const list = Array.isArray(models) ? models.map(m => ({ ...m })) : [];
+  if (cli !== 'codex') return list;
+  const { model, effort } = readCodexLocalDefaults(homeDir);
+  if (!model || list.some(m => m.isDefault === true)) return list;
+  const idx = list.findIndex(m => m.id === model);
+  if (idx >= 0) {
+    list[idx].isDefault = true;
+    if (effort) list[idx].effort = effort;
+  } else {
+    list.unshift({ id: model, name: model, isDefault: true, ...(effort ? { effort } : {}) });
+  }
+  return list;
+}
+
 // Never throws: { ok, readAt, models?, …facts, error? }
 export async function readCliInfo(cli, { bin, env, cwd = process.cwd(), sandboxOpts = null, spawnFn = spawnProcess } = {}) {
   const tool = toolOf(cli);
@@ -76,8 +119,11 @@ export async function readCliInfo(cli, { bin, env, cwd = process.cwd(), sandboxO
   const info = { readAt: new Date().toISOString() };
   let ok = false;
   if (tool?.models) {
-    const models = await ask(tool.models.args).then(out => parseModels(tool.models, out)).catch(() => []);
-    if (models.length) { info.models = models; ok = true; } else info.error = '这次没读到模型清单';
+    const parsed = await ask(tool.models.args).then(out => parseModels(tool.models, out)).catch(() => []);
+    if (parsed.length) {
+      info.models = applyLocalCliDefaults(cli, parsed, { homeDir: sandboxOpts?.cliHome || os.homedir() });
+      ok = true;
+    } else info.error = '这次没读到模型清单';
   }
   for (const f of tool?.facts ?? []) {
     const facts = await ask(f.args).then(out => parseFacts(f, out)).catch(() => ({}));
