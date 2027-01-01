@@ -891,7 +891,7 @@ test('local scopes sharing verified accountKey share cooling, and lifting role c
   assert.deepEqual(prep, { status: 'manual', reason: 'config_changed' });
 });
 
-test('built-in probes agy and copilot both invoke configured wrapSandbox and strip inherited env', async t => {
+test('built-in probes agy uses wrapSandbox while copilot invokes gh directly, both stripping inherited env', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'af-probe-sandbox-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const launchers = {};
@@ -909,7 +909,9 @@ test('built-in probes agy and copilot both invoke configured wrapSandbox and str
         return { code: 0, stdout: '{}', stderr: '' };
       },
     });
-    assert.equal(out, null, `${cli} returns null (unknown quota) when sandboxed probe yields empty data`);
+    assert.equal(out, null, `${cli} returns null (unknown quota) when probe yields empty data`);
   }
-  assert.deepEqual(launchers, { agy: sandbox.program, copilot: sandbox.program });
+  assert.equal(launchers.agy, sandbox.program);
+  assert.notEqual(launchers.copilot, sandbox.program);
+  assert.match(path.basename(launchers.copilot), /^gh(\.exe)?$/i);
 });

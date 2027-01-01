@@ -730,6 +730,7 @@ export function createAccountManager({
             sandboxOpts: probeSandboxOpts,
             spawnFn,
             envSanitized: true,
+            dataDir,
           })
         : null;
       if (!quota) return { ok: false, hasQuotaCommand: false, error: '这次没读到额度' };

@@ -1,7 +1,8 @@
 // Remaining quota per AI tool, in the unit the platform itself uses (percent or credits).
 // Only asks the tools' own usage queries; never sends a prompt, so reading costs nothing.
-import { sanitizeEnv, spawnProcess, wrapSandbox } from './platform.mjs';
+import { findBinary, sanitizeEnv, spawnProcess, wrapSandbox } from './platform.mjs';
 import { readCodexLimitsWithIdentity } from './codex-probe.mjs';
+import { resolveActiveGithubToken } from './github-auth.mjs';
 import { toolOf } from './plugins.mjs';
 
 const PROBE_TIMEOUT_MS = 25_000;
@@ -99,21 +100,48 @@ const PROBES = {
     const wrapped = wrapSandbox(bin, ['usage', '--json'], sandboxOpts ? { ...sandboxOpts, workdir: cwd } : { workdir: cwd });
     return parseAgyUsage(parseJson((await spawnFn(wrapped.cmd, wrapped.args, { cwd, env, timeoutMs: PROBE_TIMEOUT_MS })).stdout));
   },
-  // Copilot's allowance belongs to the GitHub login, so the `gh` command answers for it.
-  copilot: async ({ env, cwd, sandboxOpts, spawnFn }) => {
-    const wrapped = wrapSandbox('gh', ['api', '/copilot_internal/user'], sandboxOpts ? { ...sandboxOpts, workdir: cwd } : { workdir: cwd });
-    return parseCopilotUser(parseJson((await spawnFn(wrapped.cmd, wrapped.args, { cwd, env, timeoutMs: PROBE_TIMEOUT_MS })).stdout));
+  // Copilot's allowance belongs to the GitHub login; read directly (never inside bwrap, which blocks ~/.config/gh and keyrings)
+  // and reuse Soloyard's saved GitHub token when available so nodes without standalone `gh` login still report live quota.
+  copilot: async ({ env, cwd, spawnFn, dataDir = null, fetchFn = fetch, githubToken = null }) => {
+    let token = typeof githubToken === 'string' && githubToken.trim() ? githubToken.trim() : '';
+    if (!token && dataDir && typeof fetchFn === 'function') {
+      try {
+        const active = await resolveActiveGithubToken({ dataDir });
+        token = typeof active?.token === 'string' ? active.token.trim() : '';
+      } catch { /* fall through to gh cli */ }
+    }
+    if (token && typeof fetchFn === 'function') {
+      try {
+        const res = await fetchFn('https://api.github.com/copilot_internal/user', {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/json',
+            'User-Agent': 'GitHubCopilotChat/0.26.0',
+            'Editor-Version': 'vscode/1.99.0',
+          },
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (res?.ok) {
+          const parsed = parseCopilotUser(await res.json());
+          if (parsed) return parsed;
+        }
+      } catch { /* fall through to gh cli */ }
+    }
+    const ghBin = findBinary(['gh']) || 'gh';
+    const out = await spawnFn(ghBin, ['api', '/copilot_internal/user'], { cwd, env, timeoutMs: PROBE_TIMEOUT_MS });
+    return parseCopilotUser(parseJson(out?.stdout));
   },
 };
 
 export const canProbeQuota = (cli, accountId = 'default') => Boolean(toolOf(cli)?.quota || PROBES[cli]) && (cli !== 'copilot' || accountId === 'default');
 
-export async function probeQuota(cli, { bin, env = process.env, cwd = process.cwd(), sandboxOpts = null, spawnFn = spawnProcess, envSanitized = false } = {}) {
+export async function probeQuota(cli, { bin, env = process.env, cwd = process.cwd(), sandboxOpts = null, spawnFn = spawnProcess, envSanitized = false, dataDir = null, fetchFn = fetch, githubToken = null } = {}) {
   const spec = toolOf(cli)?.quota;
   if (!bin || !(spec || PROBES[cli])) return null;
   const safeEnv = envSanitized ? env : sanitizeEnv(env ?? process.env);
   try {
-    if (!spec) return await PROBES[cli]({ bin, env: safeEnv, cwd, sandboxOpts, spawnFn });
+    if (!spec) return await PROBES[cli]({ bin, env: safeEnv, cwd, sandboxOpts, spawnFn, dataDir, fetchFn, githubToken });
     const wrapped = wrapSandbox(bin, spec.args, sandboxOpts ? { ...sandboxOpts, workdir: cwd } : { workdir: cwd });
     return parsePluginQuota(spec, parseJson((await spawnFn(wrapped.cmd, wrapped.args, { cwd, env: safeEnv, timeoutMs: PROBE_TIMEOUT_MS })).stdout));
   } catch { return null; }

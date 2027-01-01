@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { createAccountManager } from '../worker/lib/accounts.mjs';
 import { exportProjects, previewTransfer, readTransferFile, rolesFor, withoutCommands } from '../worker/lib/project-transfer.mjs';
-import { isQuotaLow, parseAgyUsage, parseCodexLimits, parseCopilotUser, parseManualQuota, quotaWindows } from '../worker/lib/quota.mjs';
+import { isQuotaLow, parseAgyUsage, parseCodexLimits, parseCopilotUser, parseManualQuota, probeQuota, quotaWindows } from '../worker/lib/quota.mjs';
 import { gitExec } from '../worker/lib/git-engine.mjs';
 import { FleetRunner } from '../worker/runner.mjs';
 import { createUiServer } from '../worker/ui/server.mjs';
@@ -32,6 +32,46 @@ test('each platform reports its quota in its own unit', () => {
   for (const junk of [null, {}, { rateLimits: {} }]) assert.equal(parseCodexLimits(junk), null);
   assert.equal(parseCopilotUser({}), null);
   assert.equal(parseAgyUsage(null), null);
+});
+
+test('probeQuota for copilot uses saved token fetch first and runs gh api directly without bwrap', async () => {
+  const payload = {
+    copilot_plan: 'individual',
+    quota_reset_date: '2027-02-01',
+    quota_snapshots: {
+      premium_interactions: { entitlement: 200, quota_remaining: 199.8, token_based_billing: true },
+    },
+  };
+  let seenUrl = '';
+  let seenAuth = '';
+  const viaToken = await probeQuota('copilot', {
+    bin: 'copilot',
+    githubToken: 'gho_test_token',
+    fetchFn: async (url, opts) => {
+      seenUrl = url;
+      seenAuth = opts?.headers?.Authorization;
+      return { ok: true, json: async () => payload };
+    },
+    spawnFn: async () => { throw new Error('should not spawn gh when token fetch succeeds'); },
+  });
+  assert.equal(seenUrl, 'https://api.github.com/copilot_internal/user');
+  assert.equal(seenAuth, 'Bearer gho_test_token');
+  assert.deepEqual([viaToken.windows[0].remaining, viaToken.windows[0].limit, viaToken.windows[0].remainingPct], [199.8, 200, 99.9]);
+
+  let seenCmd = '';
+  let seenArgs = [];
+  const viaGh = await probeQuota('copilot', {
+    bin: 'copilot',
+    fetchFn: async () => ({ ok: false, status: 401 }),
+    spawnFn: async (cmd, args) => {
+      seenCmd = cmd;
+      seenArgs = args;
+      return { code: 0, stdout: JSON.stringify(payload), stderr: '' };
+    },
+  });
+  assert.doesNotMatch(seenCmd, /bwrap/i);
+  assert.deepEqual(seenArgs, ['api', '/copilot_internal/user']);
+  assert.deepEqual([viaGh.windows[0].remaining, viaGh.windows[0].limit], [199.8, 200]);
 });
 
 test('a low-quota warning needs every model group to be low, and stops after the reset', () => {
