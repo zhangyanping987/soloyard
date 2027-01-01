@@ -641,6 +641,7 @@ window.FleetI18nEn = (() => {
     '问题反馈': 'Issue Feedback',
     '更新、清理与审计': 'Updates, Cleanup & Audit',
     '检查更新': 'Check for Updates',
+    '检查全部电脑': 'Check all machines',
     '清理旧日志和没人用的文件夹': 'Clean old logs & unused folders',
     '操作记录': 'Audit Log',
     '清理会自动跳过含未提交改动的工作区，不会丢代码。': 'Cleanup skips dirty workspaces automatically so no code is lost.',
@@ -1537,6 +1538,9 @@ window.FleetI18nEn = (() => {
     [/^连接正常(.*)$/, (_, rest) => `Connected${rest ? ` ${rest}` : ''}`],
     [/^有新版本：(.+)$/, (_, v) => `New version: ${v}`],
     [/^已更新到 (.+)$/, (_, v) => `Updated to ${v}`],
+    [/^设备：(.+) ✕$/, (_, n) => `Machine: ${n} ✕`],
+    [/^检查更新 · (.+)$/, (_, n) => `Check for Updates · ${n}`],
+    [/^检查更新 · 全部电脑$/, () => 'Check for Updates · All machines'],
   ];
 
   return { exact, patterns, templates: {} };

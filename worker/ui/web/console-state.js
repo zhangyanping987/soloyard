@@ -12,6 +12,8 @@ let state = {
   github: null,
   repo: 'ALL',
   statusFilter: 'ALL',
+  nodeTaskScope: 'node', // 'node' | 'all'
+  nodeLoading: false,
   search: '',
   pausing: new Map(), // computer -> true (pausing) or false (resuming), until it answers
   showDone: (() => { try { return localStorage.getItem('af_show_done') === '1'; } catch { return false; } })(),
@@ -237,6 +239,21 @@ function relayBadgeInfo() {
     return { cls: 'bad', text: '通知断了' };
   }
   return { cls: 'ok', text: '每分钟看一次' };
+}
+
+function fmtVersion(ver, shaFallback) {
+  let appVersion = '';
+  let sha = '';
+  if (ver && typeof ver === 'object') {
+    appVersion = String(ver.appVersion || '').trim();
+    sha = String(ver.sha || shaFallback || '').trim();
+  } else {
+    appVersion = String(ver || '').trim();
+    sha = String(shaFallback || '').trim();
+  }
+  const v = appVersion ? (appVersion.startsWith('v') ? appVersion : `v${appVersion}`) : '';
+  if (v && sha) return `${v} (${sha})`;
+  return v || sha || '';
 }
 
 function isLocalExecutiveNode() {

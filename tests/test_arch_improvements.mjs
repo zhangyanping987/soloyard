@@ -16,6 +16,7 @@ import { buildEnvelope, signEnvelope, verifyEnvelopeSignature } from '../worker/
 import { toEnglish } from '../worker/lib/lang.mjs';
 import { scanRecoveryWorkspaces } from '../worker/lib/maintenance.mjs';
 import { buildAutoStartSpec, buildWindowsScheduledTaskPs, chooseBestWindowsDataDir, resolveLiveDbusAddress, WIN_TASK_NAME } from '../worker/lib/platform.mjs';
+import { getRepoVersion, readPackageVersion } from '../worker/lib/upgrade.mjs';
 import { createUiServer, summarizeAuditEntries } from '../worker/ui/server.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -293,6 +294,40 @@ test('readCodexLocalDefaults and applyLocalCliDefaults read top-level Codex defa
     assert.equal(inserted[0].id, 'gpt-6.3-astra');
     assert.equal(inserted[0].isDefault, true);
     assert.equal(inserted[0].effort, 'medium');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('getRepoVersion and readPackageVersion include appVersion from package.json', () => {
+  const pkgVer = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+  assert.equal(readPackageVersion(ROOT), pkgVer);
+  const v = getRepoVersion(ROOT);
+  assert.equal(v.appVersion, pkgVer);
+  if (fs.existsSync(path.join(ROOT, '.git'))) {
+    assert.equal(v.isGit, true);
+    assert.match(String(v.sha), /^[0-9a-f]{7}$/);
+  } else {
+    assert.equal(v.isGit, false);
+    assert.equal(v.sha, null);
+  }
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-ver-'));
+  try {
+    fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({ version: '1.2.3-rc.1' }));
+    const nonGit = getRepoVersion(tmp);
+    assert.equal(nonGit.isGit, false);
+    assert.equal(nonGit.sha, null);
+    assert.equal(nonGit.appVersion, '1.2.3-rc.1');
+
+    execFileSync('git', ['init', '-b', 'main', tmp], { stdio: 'ignore' });
+    execFileSync('git', ['-C', tmp, 'add', 'package.json'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', tmp, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-m', 'init'], { stdio: 'ignore' });
+    const withGit = getRepoVersion(tmp);
+    assert.equal(withGit.isGit, true);
+    assert.equal(withGit.branch, 'main');
+    assert.match(String(withGit.sha), /^[0-9a-f]{7}$/);
+    assert.equal(withGit.appVersion, '1.2.3-rc.1');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

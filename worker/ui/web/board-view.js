@@ -29,8 +29,11 @@ function render() {
   }
 
   const upBtn = document.getElementById('btnUpgrade');
-  upBtn.textContent = state.updateAvailable ? '发现新版本 · 更新' : '检查更新';
+  const upLabel = state.updateAvailable ? '发现新版本 · 更新' : '检查更新';
+  upBtn.textContent = upLabel;
   upBtn.classList.toggle('warn-btn', state.updateAvailable);
+  const upMenuBtn = document.getElementById('btnUpgradeMenu');
+  if (upMenuBtn) upMenuBtn.textContent = upLabel;
 
   const isAll = state.activeNode === 'ALL' && hasPeers();
   const isRemote = state.activeNode !== 'local' && state.activeNode !== 'ALL';
@@ -38,7 +41,8 @@ function render() {
   for (const id of ['btnNewTask', 'btnAgentSetup', 'btnStats', 'btnMemory']) document.getElementById(id).style.display = isLocalExecutiveNode() ? 'inline-flex' : 'none';
   document.getElementById('btnGithub').style.display = showNodeBtns ? 'inline-flex' : 'none';
   document.getElementById('btnRelay').style.display = showNodeBtns ? 'inline-flex' : 'none';
-  document.getElementById('btnUpgrade').style.display = showNodeBtns ? 'inline-flex' : 'none';
+  // Always keep "检查更新" visible even in ALL-node view or when already up to date.
+  document.getElementById('btnUpgrade').style.display = 'inline-flex';
   for (const id of ['btnPause', 'btnPauseMenu']) document.getElementById(id).style.display = showNodeBtns ? 'inline-flex' : 'none';
 
   // Node switcher bar
@@ -48,18 +52,37 @@ function render() {
     nodeBar.style.display = 'flex';
     const localPc = state.localConfig?.pc ?? state.status?.pc ?? '本机';
     const fleetNodes = state.fleet?.nodes ?? [];
+    const selectedRepo = state.repo !== 'ALL' ? state.repo : '';
+    const nodeInRepo = id => {
+      if (!selectedRepo) return null;
+      if (id === 'local') {
+        const localProjs = state.localConfig?.projects ?? fleetNodes.find(n => n.isLocal)?.projects ?? [];
+        return localProjs.some(p => p.repo === selectedRepo);
+      }
+      const fn = fleetNodes.find(n => n.id === id);
+      if (!fn) return null;
+      return (fn.projects ?? []).some(p => p.repo === selectedRepo);
+    };
+    const projCls = id => {
+      const hit = nodeInRepo(id);
+      return hit === null ? '' : (hit ? ' node-in-proj' : ' node-out-proj');
+    };
+    const projTitle = id => {
+      const hit = nodeInRepo(id);
+      return hit === null ? '' : (hit ? ' title="参与当前选中项目"' : ' title="未参与当前选中项目"');
+    };
     const pills = [];
     if (peers.length > 0) {
       const onlineCnt = state.fleet?.counts?.nodesOnline ?? (peers.length + 1);
       const totalCnt = state.fleet?.counts?.nodesTotal ?? (peers.length + 1);
       pills.push(`<button type="button" class="sm ${state.activeNode === 'ALL' ? 'active' : ''}" data-switch-node="ALL">全部电脑 (${onlineCnt}/${totalCnt})</button>`);
     }
-    pills.push(`<button type="button" class="sm ${state.activeNode === 'local' ? 'active' : ''}" data-switch-node="local"><i class="dot ${cannotWork(fleetNodes.find(n => n.isLocal)) ? 'bad' : 'ok'}"></i>${esc(localPc)} (本机)</button>`);
+    pills.push(`<button type="button" class="sm ${state.activeNode === 'local' ? 'active' : ''}${projCls('local')}"${projTitle('local')} data-switch-node="local"><i class="dot ${cannotWork(fleetNodes.find(n => n.isLocal)) ? 'bad' : 'ok'}"></i>${esc(localPc)} (本机)</button>`);
     for (const p of peers) {
       const fn = fleetNodes.find(n => n.id === p.id);
       const stuck = cannotWork(fn);
       const dotCls = fn ? (stuck ? 'bad' : fn.pending || fn.status?.paused ? 'warn' : (fn.online ? 'ok' : 'bad')) : 'warn';
-      pills.push(`<button type="button" class="sm ${state.activeNode === p.id ? 'active' : ''}" data-switch-node="${esc(p.id)}"><i class="dot ${dotCls}"></i>${esc(p.name)}${fn && !fn.pending ? (!fn.online ? ' · 连不上' : stuck ? ' · 接不了活' : fn.status?.paused ? ' · 已暂停' : '') : ''}</button>`);
+      pills.push(`<button type="button" class="sm ${state.activeNode === p.id ? 'active' : ''}${projCls(p.id)}"${projTitle(p.id)} data-switch-node="${esc(p.id)}"><i class="dot ${dotCls}"></i>${esc(p.name)}${fn && !fn.pending ? (!fn.online ? ' · 连不上' : stuck ? ' · 接不了活' : fn.status?.paused ? ' · 已暂停' : '') : ''}</button>`);
     }
     nodeBar.innerHTML = pills.join('');
     nodeBar.querySelectorAll('[data-switch-node]').forEach(btn => {
@@ -76,13 +99,14 @@ function render() {
     const versions = new Set(state.fleet.nodes.filter(n => n.online && n.version?.sha).map(n => n.version.sha));
     const mixedVersions = versions.size > 1;
     const newest = state.fleet.nodes.find(n => n.id === 'local')?.version?.sha;
-    document.getElementById('fleetTitle').textContent = mixedVersions ? '电脑（有的版本不一样，点它的“更新”）' : '电脑';
+    document.getElementById('fleetTitle').textContent = mixedVersions ? '电脑（有版本不一致，可一键更新）' : '电脑';
     fleetStrip.innerHTML = state.fleet.nodes.map(n => {
       const isPending = Boolean(n.pending && !n.online);
       const isStale = Boolean(n.online && n.stale);
       const stuck = cannotWork(n);
       const cls = n.online ? (stuck ? 'bad' : isStale || n.status?.paused ? 'warn' : 'ok') : isPending ? 'warn' : 'bad';
-      const ver = n.version?.sha ? `版本 ${esc(n.version.sha)}` : '';
+      const verFmt = fmtVersion(n.version);
+      const ver = verFmt ? `版本 ${esc(verFmt)}` : '';
       const disk = n.doctor?.environment?.freeDiskGb != null ? `剩 ${esc(n.doctor.environment.freeDiskGb)}GB` : '';
       const rtt = Number.isFinite(n.rttMs) ? `${n.rttMs}ms` : '';
       const paused = Boolean(n.status?.paused);
@@ -133,10 +157,9 @@ function render() {
     });
     bindCliNodeButtons(fleetStrip);
     fleetStrip.querySelectorAll('[data-upgrade-node]').forEach(btn => {
-      btn.onclick = async e => {
+      btn.onclick = e => {
         e.stopPropagation();
-        await switchNode(btn.dataset.upgradeNode);
-        openUpgradeModal();
+        openUpgradeModal(btn.dataset.upgradeNode);
       };
     });
     fleetStrip.querySelectorAll('[data-pause-node]').forEach(btn => {
@@ -231,15 +254,24 @@ function render() {
     obEl.style.display = 'none';
   }
 
-  const allRepos = [...new Set([
-    ...configuredProjects.map(p => p.repo),
-    ...state.tasks.map(t => t.repo).filter(Boolean),
-  ])];
-  if (state.repo !== 'ALL' && !allRepos.includes(state.repo)) state.repo = 'ALL';
+  const allRepos = (!isAll && configuredProjects.length > 0)
+    ? [...new Set(configuredProjects.map(p => p.repo).filter(Boolean))]
+    : [...new Set([
+        ...configuredProjects.map(p => p.repo),
+        ...state.tasks.map(t => t.repo).filter(Boolean),
+      ])];
+  if (!state.nodeLoading && state.repo !== 'ALL' && !allRepos.includes(state.repo)) state.repo = 'ALL';
 
+  const hasWorkerRoles = !isAll && configuredProjects.some(p => (p.roles ?? []).length > 0);
   const stFilterLabels = { todo: '待做', running: '正在做', review: '待验收', blocked: '卡住' };
   const filtersEl = document.getElementById('filters');
   const filterChips = [];
+  if (hasPeers() && !isAll) {
+    filterChips.push(`<button type="button" class="sm active" id="btnClearNodeFilter">设备：${esc(nodeName(state.activeNode))} ✕</button>`);
+    if (hasWorkerRoles) {
+      filterChips.push(`<button type="button" class="sm ${state.nodeTaskScope === 'node' ? 'active' : ''}" id="btnToggleNodeScope" title="切换只看这台电脑相关任务，或查看项目全部任务">${state.nodeTaskScope === 'node' ? '仅看本机' : '看项目全部'}</button>`);
+    }
+  }
   if (state.repo !== 'ALL') {
     filterChips.push(`<button type="button" class="sm active" id="btnClearRepoFilter">项目：${esc(projectDisplayLabel(state.repo))} ✕</button>`);
   }
@@ -247,6 +279,11 @@ function render() {
     filterChips.push(`<button type="button" class="sm active" id="btnClearStatusFilter">状态：${esc(stFilterLabels[state.statusFilter] || state.statusFilter)} ✕</button>`);
   }
   filtersEl.innerHTML = filterChips.length ? filterChips.join('') : `<span class="hint" style="font-weight:600;">任务看板</span>`;
+  document.getElementById('btnClearNodeFilter')?.addEventListener('click', () => { switchNode('ALL'); });
+  document.getElementById('btnToggleNodeScope')?.addEventListener('click', () => {
+    state.nodeTaskScope = state.nodeTaskScope === 'node' ? 'all' : 'node';
+    render();
+  });
   document.getElementById('btnClearRepoFilter')?.addEventListener('click', () => { state.repo = 'ALL'; render(); });
   document.getElementById('btnClearStatusFilter')?.addEventListener('click', () => { state.statusFilter = 'ALL'; render(); });
 
@@ -255,13 +292,16 @@ function render() {
   renderResourceStrip(isAll);
 
   const query = (state.search || '').trim().toLowerCase();
-  const baseTasks = state.tasks.filter(t => {
+  const scopeFilterActive = !isAll && hasPeers() && hasWorkerRoles && state.nodeTaskScope === 'node';
+  const preNodeTasks = state.tasks.filter(t => {
     if (state.repo !== 'ALL' && t.repo !== state.repo) return false;
     if (state.statusFilter !== 'ALL' && t.status !== state.statusFilter) return false;
     if (!query) return true;
     return [t.id, t.title, t.repo, t.doer, t.assignee, t.note]
       .some(v => String(v ?? '').toLowerCase().includes(query));
   });
+  const baseTasks = scopeFilterActive ? preNodeTasks.filter(taskBelongsToNode) : preNodeTasks;
+  const hiddenByNodeCount = scopeFilterActive ? Math.max(0, preNodeTasks.length - baseTasks.length) : 0;
   const doneCount = baseTasks.filter(t => ['done', 'cancelled'].includes(t.status)).length;
   const doneBtn = document.getElementById('btnShowDone');
   if (doneBtn) {
@@ -303,7 +343,7 @@ function render() {
               `</tr>`;
           }).join('')
         }</tbody></table></div>`
-      : `<div class="empty-state"><div>${query ? '没有匹配的任务' : '暂无任务'}</div>${fleetProjects().length && !query ? '<span class="hint">点右上角「派任务」，或者在负责人会话里说一声</span>' : ''}</div>`;
+      : `<div class="empty-state"><div>${query ? '没有匹配的任务' : hiddenByNodeCount > 0 ? '这台电脑暂无相关任务' : '暂无任务'}</div>${hiddenByNodeCount > 0 ? `<button type="button" class="sm" data-show-all-scope>看项目全部 (${hiddenByNodeCount})</button>` : fleetProjects().length && !query ? '<span class="hint">点右上角「派任务」，或者在负责人会话里说一声</span>' : ''}</div>`;
   } else {
     boardEl.className = `${cols.length === 1 ? 'board one-col' : cols.length === 5 ? 'board cols-5' : 'board'}${filtered.length ? ' has-tasks' : ''}`;
     boardEl.style.setProperty('--cols', `repeat(${cols.length}, minmax(0, 1fr))`);
@@ -311,7 +351,9 @@ function render() {
       const all = filtered.filter(t => t.status === col.key);
       const cut = col.key === 'done' && !state.doneAll && !query && all.length + filtered.filter(t => t.status === 'cancelled').length > DONE_SHOWN;
       const items = col.key === 'done' ? FleetPlain.latestFirst([...all, ...filtered.filter(t => t.status === 'cancelled')]).slice(0, cut ? DONE_SHOWN : undefined) : all;
-      const emptyHtml = col.key === 'todo' && fleetProjects().length && !query
+      const emptyHtml = col.key === 'todo' && hiddenByNodeCount > 0
+        ? `<div class="empty-state"><span>这台电脑暂无相关任务</span><button type="button" class="sm" data-show-all-scope>看项目全部 (${hiddenByNodeCount})</button></div>`
+        : col.key === 'todo' && fleetProjects().length && !query
         ? `<div class="empty-state"><span>没有待做的任务</span>${isLocalExecutiveNode() ? '<button type="button" class="sm" data-new-task>派任务</button>' : ''}</div>`
         : `<div class="empty-state"><span>${query ? '没找到' : '没有'}</span></div>`;
       return `<div class="col ${items.length ? '' : 'col-empty'}"><h3><span class="col-title"><i class="dot ${col.dot}"></i>${col.label}</span><span class="col-count">${col.key === 'done' ? all.length + filtered.filter(t => t.status === 'cancelled').length : all.length}</span></h3><div class="col-body" data-scroll="${col.key}">${
@@ -357,6 +399,7 @@ function render() {
   boardEl.querySelectorAll('[data-scroll]').forEach(el => { el.scrollTop = scrolled.get(el.dataset.scroll) ?? 0; });
   boardEl.querySelector('[data-done-all]')?.addEventListener('click', () => { state.doneAll = true; render(); });
   boardEl.querySelector('[data-new-task]')?.addEventListener('click', openNewTaskModal);
+  boardEl.querySelector('[data-show-all-scope]')?.addEventListener('click', () => { state.nodeTaskScope = 'all'; render(); });
   boardEl.querySelectorAll('[data-task-repo]').forEach(card => {
     card.tabIndex = 0;
     card.onkeydown = e => { if (e.key === 'Enter' && e.target === card) card.click(); };
@@ -374,7 +417,8 @@ function render() {
     const found = (doc.discoveredClis ?? []).length;
     const lack = (doc.recommendedClis ?? []).length;
     const addBtn = `<button type="button" class="sm ${found ? 'warn-btn' : ''}" onclick="openCliModal()">${found ? `发现 ${found} 个没接入的 AI` : lack ? `还能装 ${lack} 个 AI` : '安装、添加'}</button>`;
-    const ver = state.config?.version?.sha ? `<span>版本 <b>${esc(state.config.version.sha)}</b></span>` : '';
+    const verFmt = fmtVersion(state.config?.version);
+    const ver = verFmt ? `<span>版本 <b>${esc(verFmt)}</b></span>` : '';
     const sb = doc.environment?.sandbox;
     const sbBadge = sb
       ? (sb.osIsolated
@@ -413,6 +457,45 @@ function render() {
 }
 
 const NEED_NAMES = { 'ram:high': '大内存', gpu: '显卡', comfyui: 'ComfyUI', unity: 'Unity', lfs: '大文件支持' };
+
+function taskBelongsToNode(t) {
+  const pc = String(state.status?.pc || state.config?.pc || nodeName(state.activeNode) || '').trim().toLowerCase();
+  const nodeProj = (state.config?.projects ?? []).find(p => p.repo === t.repo);
+  if (!nodeProj) return false;
+  const nodeRoles = nodeProj.roles ?? [];
+  if (nodeRoles.length === 0) return true; // observe-only / commander node
+  if ((state.status?.activeRuns ?? []).some(r => r.repo === t.repo && Number(r.task) === Number(t.id))) return true;
+  if (t.targetPc) return String(t.targetPc).trim().toLowerCase() === pc;
+  const parseAt = val => {
+    const s = String(val ?? '').trim();
+    if (!s) return { role: '', pc: '' };
+    const idx = s.lastIndexOf('@');
+    if (idx === -1) return { role: s, pc: '' };
+    return { role: s.slice(0, idx).trim(), pc: s.slice(idx + 1).trim().toLowerCase() };
+  };
+  if (t.assignee) {
+    const a = parseAt(t.assignee);
+    if (a.pc && pc && a.pc !== pc) return false;
+    if (a.pc && pc && a.pc === pc) return true;
+    if (a.role && FleetPlain.hasRole(a.role, nodeRoles)) return true;
+    return false;
+  }
+  const claimPc = String(t.claim?.pc ?? '').trim().toLowerCase();
+  if (claimPc && pc) return claimPc === pc;
+  const lastPc = String(t.lastRun?.pc ?? '').trim().toLowerCase();
+  if (lastPc && pc && t.status !== 'todo') return lastPc === pc;
+  if (t.doer) {
+    const d = parseAt(t.doer);
+    if (d.pc && pc && d.pc === pc) return true;
+    if (d.pc && pc && d.pc !== pc) return false;
+    if (d.role && FleetPlain.hasRole(d.role, nodeRoles)) return true;
+  }
+  if (t.claim?.role && FleetPlain.hasRole(t.claim.role, nodeRoles)) return true;
+  if (t.status === 'todo' && !t.assignee && !t.targetPc && !t.doer) {
+    return nodeRoles.some(r => !r.onlyNamed);
+  }
+  return false;
+}
 
 // Why a task waits, needs somebody or is stuck: one line on the card itself.
 // Who takes a task is a matter of all the computers, whichever one the page is showing.
@@ -552,11 +635,13 @@ function renderProjectBoard(isAll) {
   const nodeProjects = isAll
     ? (state.fleet?.nodes ?? []).flatMap(n => (n.projects ?? []).map(p => ({ ...p, nodeName: n.name || n.id })))
     : [];
-  const repoSet = new Set([
-    ...configuredProjects.map(p => p.repo),
-    ...nodeProjects.map(p => p.repo),
-    ...state.tasks.map(t => t.repo),
-  ].filter(Boolean));
+  const repoSet = (!isAll && configuredProjects.length > 0)
+    ? new Set(configuredProjects.map(p => p.repo).filter(Boolean))
+    : new Set([
+        ...configuredProjects.map(p => p.repo),
+        ...nodeProjects.map(p => p.repo),
+        ...state.tasks.map(t => t.repo),
+      ].filter(Boolean));
   const repos = [...repoSet];
   document.body.classList.toggle('no-projects', repos.length === 0);
   if (repos.length === 0) {

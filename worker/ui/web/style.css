@@ -550,3 +550,12 @@ button.stat-run { justify-content: space-between; text-align: left; font-size: 1
 /* Both grow with the number of tasks, so they scroll inside themselves. */
 .inbox-rows { max-height: max(320px, 60vh); overflow-y: auto; }
 #board.deps { max-height: max(320px, calc(100vh - 190px)); overflow-y: auto; }
+
+/* Upgrade list (fleet one-click update) & linked node-project filter highlights */
+.upgrade-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.upgrade-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 9px 11px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.upgrade-row-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.upgrade-row-ver { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.upgrade-row-status { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.node-bar button.node-in-proj { border-color: var(--primary); background: var(--soft); }
+.node-bar button.node-out-proj:not(.active) { opacity: 0.52; }

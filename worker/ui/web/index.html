@@ -35,6 +35,7 @@
         <div class="more-div"></div>
         <button type="button" id="btnPauseMenu" role="menuitem">暂停接活</button>
         <button type="button" id="btnNodeSettings" role="menuitem">设置中心</button>
+        <button type="button" id="btnUpgradeMenu" role="menuitem">检查更新</button>
         <button type="button" id="btnOpenWizard" role="menuitem">安装向导</button>
         <button type="button" id="btnOpenGuide" role="menuitem">使用手册</button>
       </div>
@@ -649,15 +650,16 @@
 </dialog>
 
 <!-- 检查更新弹窗 -->
-<dialog id="upgradeModal">
+<dialog id="upgradeModal" style="width:min(600px,95vw);">
   <div class="modal-head">
-    <strong>更新</strong>
+    <strong id="umTitle">检查更新</strong>
     <button type="button" class="close-x" aria-label="关闭" onclick="document.getElementById('upgradeModal').close()">✕</button>
   </div>
   <div id="umBody" class="hint">正在检查更新...</div>
   <div class="modal-foot">
     <div id="umVersion" class="hint"></div>
-    <div style="display:flex;gap:8px;">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" id="umCheckAll" style="display:none;">检查全部电脑</button>
       <button type="button" id="umRecheck">重新检查</button>
       <button type="button" class="primary" id="umApply" style="display:none;">更新</button>
     </div>

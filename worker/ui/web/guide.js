@@ -1165,7 +1165,7 @@
             <div>
               <i class="dot ${p.online ? 'ok' : 'bad'}"></i> <b>${esc(p.name)}</b>
               <span class="badge ${p.online ? 'ok' : 'bad'}">${p.online ? '在线' : '离线'}</span>
-              <span class="meta">${isRelay ? '云服务器' : '局域网'}${p.version?.sha ? ` · ${esc(p.version.sha)}` : ''}${clis.length ? ` · AI 工具 ${readyCnt}/${clis.length}` : ''}</span>
+              <span class="meta">${isRelay ? '云服务器' : '局域网'}${p.version?.appVersion || p.version?.sha ? ` · ${esc(p.version.appVersion ? `v${p.version.appVersion}${p.version.sha ? ` (${p.version.sha})` : ''}` : p.version.sha)}` : ''}${clis.length ? ` · AI 工具 ${readyCnt}/${clis.length}` : ''}</span>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               ${needsGithub() ? `<button type="button" class="sm" data-sync-gh="${esc(p.id)}"${wiz.github?.loggedIn ? '' : ' disabled'}>同步 GitHub${helpTip('把这台的 GitHub 登录加密发给那台电脑，它就不用再登录。')}</button>` : ''}

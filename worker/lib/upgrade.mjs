@@ -76,16 +76,42 @@ export function listMjsFiles(dir) {
   return out;
 }
 
+export function readPackageVersion(repoRoot) {
+  if (!repoRoot) return null;
+  try {
+    const pkgPath = path.join(repoRoot, 'package.json');
+    if (!fs.existsSync(pkgPath)) return null;
+    const raw = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    const v = typeof raw?.version === 'string' ? raw.version.trim() : '';
+    return v || null;
+  } catch {
+    return null;
+  }
+}
+
+async function readRefPackageVersion(repoRoot, ref) {
+  if (!repoRoot || !ref) return null;
+  try {
+    const txt = await execFileAsync('git', ['-C', repoRoot, 'show', `${ref}:package.json`]);
+    const raw = JSON.parse(txt);
+    const v = typeof raw?.version === 'string' ? raw.version.trim() : '';
+    return v || null;
+  } catch {
+    return null;
+  }
+}
+
 export function getRepoVersion(repoRoot) {
+  const appVersion = readPackageVersion(repoRoot);
   if (!repoRoot || !fs.existsSync(path.join(repoRoot, '.git'))) {
-    return { isGit: false, branch: null, sha: null };
+    return { isGit: false, branch: null, sha: null, appVersion };
   }
   try {
     const branch = execFileSync('git', ['-C', repoRoot, 'branch', '--show-current'], { encoding: 'utf8' }).trim() || 'main';
     const sha = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--short=7', 'HEAD'], { encoding: 'utf8' }).trim();
-    return { isGit: true, branch, sha };
+    return { isGit: true, branch, sha, appVersion };
   } catch {
-    return { isGit: false, branch: null, sha: null };
+    return { isGit: false, branch: null, sha: null, appVersion };
   }
 }
 
@@ -98,6 +124,10 @@ export async function checkForUpdate(repoRoot) {
   const headFull = (await execFileAsync('git', ['-C', repoRoot, 'rev-parse', 'HEAD'])).trim();
   const targetFull = (await execFileAsync('git', ['-C', repoRoot, 'rev-parse', `origin/${branch}`])).trim();
   const upToDate = headFull === targetFull;
+  const currentVersion = readPackageVersion(repoRoot);
+  const latestVersion = upToDate
+    ? currentVersion
+    : ((await readRefPackageVersion(repoRoot, `origin/${branch}`)) || currentVersion);
   let commits = [];
   let behindCount = 0;
   if (!upToDate) {
@@ -112,6 +142,8 @@ export async function checkForUpdate(repoRoot) {
     branch,
     currentSha: headFull.slice(0, 7),
     latestSha: targetFull.slice(0, 7),
+    currentVersion,
+    latestVersion,
     behindCount,
     commits,
   };
@@ -129,9 +161,20 @@ export async function applyUpgrade(repoRoot, { cfgPath = null, dryRun = false } 
   await fetchOrigin(repoRoot, branch);
   const head = (await execFileAsync('git', ['-C', repoRoot, 'rev-parse', 'HEAD'])).trim();
   const target = (await execFileAsync('git', ['-C', repoRoot, 'rev-parse', `origin/${branch}`])).trim();
+  const currentVersion = readPackageVersion(repoRoot);
   if (head === target) {
     const skillsRefreshed = dryRun ? [] : tryRefreshSkills(repoRoot);
-    return { ok: true, upToDate: true, branch, currentSha: head.slice(0, 7), dryRun, needsRestart: false, skillsRefreshed };
+    return {
+      ok: true,
+      upToDate: true,
+      branch,
+      currentSha: head.slice(0, 7),
+      currentVersion,
+      upgradedVersion: currentVersion,
+      dryRun,
+      needsRestart: false,
+      skillsRefreshed,
+    };
   }
 
   let checkedFiles = 0;
@@ -160,12 +203,15 @@ export async function applyUpgrade(repoRoot, { cfgPath = null, dryRun = false } 
   }
 
   if (dryRun) {
+    const upgradedVersion = (await readRefPackageVersion(repoRoot, target)) || currentVersion;
     return {
       ok: true,
       upToDate: false,
       branch,
       currentSha: head.slice(0, 7),
       upgradedTo: target.slice(0, 7),
+      currentVersion,
+      upgradedVersion,
       checkedFiles,
       dryRun: true,
       needsRestart: false,
@@ -174,6 +220,7 @@ export async function applyUpgrade(repoRoot, { cfgPath = null, dryRun = false } 
   }
 
   await execFileAsync('git', ['-C', repoRoot, 'merge', '--ff-only', target]);
+  const upgradedVersion = readPackageVersion(repoRoot) || currentVersion;
   const skillsRefreshed = tryRefreshSkills(repoRoot);
   return {
     ok: true,
@@ -181,6 +228,8 @@ export async function applyUpgrade(repoRoot, { cfgPath = null, dryRun = false } 
     branch,
     currentSha: head.slice(0, 7),
     upgradedTo: target.slice(0, 7),
+    currentVersion,
+    upgradedVersion,
     checkedFiles,
     dryRun: false,
     needsRestart: true,

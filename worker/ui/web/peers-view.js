@@ -278,40 +278,310 @@ function tryParseJoinPaste(raw) {
   }
 }
 
-async function openUpgradeModal() {
-  const modal = document.getElementById('upgradeModal');
-  if (!modal.open) modal.showModal();
-  const body = document.getElementById('umBody');
-  const applyBtn = document.getElementById('umApply');
-  const verEl = document.getElementById('umVersion');
-  body.textContent = '正在检查更新...';
-  applyBtn.style.display = 'none';
+let upgradeModalTarget = null;
+let fleetUpgradeCandidates = [];
+
+async function checkNodeUpgrade(nodeId) {
   try {
-    const res = await fetch(apiUrl('/api/control/upgrade'), {
+    const res = await fetch(apiUrl('/api/control/upgrade', nodeId), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ checkOnly: true }),
-    }).then(async r => ({ ok: r.ok, data: await r.json() }));
-    if (!res.ok) {
-      body.innerHTML = `<span style="color:var(--bad);">检查失败：${esc(res.data.error)}</span>`;
-      return;
-    }
-    const d = res.data;
-    verEl.textContent = `现在的版本：${d.currentSha}`;
-    if (d.upToDate) {
-      state.updateAvailable = false;
-      body.innerHTML = `<div class="banner ok"><div>已经是最新版本</div></div>`;
-    } else {
-      state.updateAvailable = true;
-      applyBtn.style.display = 'inline-flex';
-      body.innerHTML = `<div class="banner"><div>有新版本：<b>${esc(d.currentSha)}</b> → <b>${esc(d.latestSha)}</b>，共 ${d.behindCount} 处更新</div></div>` +
-        `<pre>${esc((d.commits || []).join('\n'))}</pre>` +
-        `<div class="hint">更新前会先自己检查一遍，有问题就不换，继续用现在的版本。</div>`;
-    }
-    render();
+    });
+    const data = await res.json();
+    if (!res.ok) return { ok: false, error: data?.error || '检查失败' };
+    return { ok: true, data };
   } catch (err) {
-    body.innerHTML = `<span style="color:var(--bad);">检查失败：${esc(err.message)}</span>`;
+    return { ok: false, error: err?.message || '检查失败' };
   }
+}
+
+async function isNodeBusyNow(nodeId) {
+  try {
+    const r = await fetch(apiUrl('/api/status', nodeId), { cache: 'no-store' });
+    if (r.ok) {
+      const s = await r.json();
+      return (s?.activeRuns ?? []).length > 0;
+    }
+  } catch { /* fallback to cache */ }
+  const cached = nodeId === 'local'
+    ? (state.fleet?.nodes?.find(n => n.isLocal)?.status ?? state.status)
+    : state.fleet?.nodes?.find(n => n.id === nodeId)?.status;
+  return (cached?.activeRuns ?? []).length > 0;
+}
+
+async function waitNodeBack(nodeId, prevStartedAt) {
+  for (let i = 0; i < 15; i += 1) {
+    await new Promise(r => setTimeout(r, 1000));
+    try {
+      const r = await fetch(apiUrl('/healthz', nodeId), { cache: 'no-store' });
+      if (!r.ok) continue;
+      const h = await r.json().catch(() => ({}));
+      if (!prevStartedAt || h.startedAt !== prevStartedAt) return true;
+    } catch { /* restarting */ }
+  }
+  return false;
+}
+
+async function runNodesUpgrade(nodeIds, triggerBtn) {
+  const uniqueIds = [...new Set(nodeIds.filter(Boolean))];
+  if (!uniqueIds.length) return;
+  const remoteIds = uniqueIds.filter(id => id !== 'local');
+  const includeLocal = uniqueIds.includes('local');
+  const body = document.getElementById('umBody');
+  const applyBtn = document.getElementById('umApply');
+  const isFleetMode = upgradeModalTarget === 'ALL' && hasPeers();
+  const prevBtnText = triggerBtn?.textContent || '';
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = '正在更新...';
+  }
+  if (applyBtn && applyBtn !== triggerBtn) applyBtn.disabled = true;
+  document.querySelectorAll('#umBody [data-um-one]').forEach(b => { b.disabled = true; });
+
+  const setStatus = (id, html) => {
+    const slot = body.querySelector(`[data-um-status="${CSS.escape(id)}"]`);
+    if (slot) slot.innerHTML = html;
+  };
+  let anyFailed = false;
+  let anyUpdated = false;
+  let restartedLocal = false;
+
+  try {
+    // Always upgrade and restart remote peers FIRST, then local Hub LAST so the UI stays connected.
+    for (const id of remoteIds) {
+      if (isFleetMode) setStatus(id, '<span class="pill">正在下载并自检...</span>');
+      else body.innerHTML = '<div class="banner"><div>正在下载并自检...</div></div>';
+      try {
+        const res = await fetch(apiUrl('/api/control/upgrade', id), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ checkOnly: false }),
+        }).then(async r => ({ ok: r.ok, data: await r.json() }));
+        if (!res.ok) {
+          anyFailed = true;
+          const errMsg = esc(res.data?.error || '更新失败');
+          if (isFleetMode) setStatus(id, `<span class="pill bad">更新失败</span> <span class="hint">${errMsg}</span>`);
+          else body.innerHTML = `<div class="banner bad"><div>更新没成功：${errMsg}</div></div>`;
+          continue;
+        }
+        anyUpdated = true;
+        const nextVer = fmtVersion(res.data.upgradedVersion || res.data.currentVersion, res.data.upgradedTo || res.data.currentSha);
+        if (!res.data.needsRestart) {
+          if (isFleetMode) setStatus(id, `<span class="pill ok">已是最新 ${esc(nextVer)}</span>`);
+          else body.innerHTML = `<div class="banner ok"><div>已经是最新版本（${esc(nextVer)}）</div></div>`;
+          continue;
+        }
+        const busy = await isNodeBusyNow(id);
+        if (busy) {
+          if (isFleetMode) setStatus(id, `<span class="pill ok">代码已更新 ${esc(nextVer)}</span> <span class="hint">正在干活，做完后手动重启生效</span>`);
+          else body.innerHTML = `<div class="banner ok"><div>代码已更新到 <b>${esc(nextVer)}</b>，正在干活，做完后手动重启生效</div></div>`;
+          continue;
+        }
+        const prevHealth = await fetch(apiUrl('/healthz', id), { cache: 'no-store' }).then(r => r.json()).catch(() => null);
+        if (isFleetMode) setStatus(id, '<span class="pill">正在重启...</span>');
+        else body.innerHTML = `<div class="banner ok"><div>已更新到 <b>${esc(nextVer)}</b>，正在重启...</div></div>`;
+        const rst = await fetch(apiUrl('/api/control/restart', id), { method: 'POST' })
+          .then(async r => ({ ok: r.ok, data: await r.json().catch(() => ({})) }))
+          .catch(err => ({ ok: false, data: { error: err.message } }));
+        if (!rst.ok) {
+          if (isFleetMode) setStatus(id, `<span class="pill warn">代码已更新 ${esc(nextVer)}</span> <span class="hint">${esc(rst.data?.error || '重启失败，请手动重启')}</span>`);
+          else body.innerHTML = `<div class="banner"><div>代码已更新到 <b>${esc(nextVer)}</b>，但没能自动重启：${esc(rst.data?.error || '')}</div></div>`;
+          continue;
+        }
+        await waitNodeBack(id, prevHealth?.startedAt ?? null);
+        if (isFleetMode) setStatus(id, `<span class="pill ok">已更新到 ${esc(nextVer)}</span>`);
+        else body.innerHTML = `<div class="banner ok"><div>已更新到 <b>${esc(nextVer)}</b></div></div>`;
+      } catch (err) {
+        anyFailed = true;
+        if (isFleetMode) setStatus(id, `<span class="pill bad">更新失败</span> <span class="hint">${esc(err.message)}</span>`);
+        else body.innerHTML = `<div class="banner bad"><div>更新没成功：${esc(err.message)}</div></div>`;
+      }
+    }
+
+    if (includeLocal) {
+      if (isFleetMode) setStatus('local', '<span class="pill">正在下载并自检...</span>');
+      else body.innerHTML = '<div class="banner"><div>正在下载并自检...</div></div>';
+      try {
+        const res = await fetch(apiUrl('/api/control/upgrade', 'local'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ checkOnly: false }),
+        }).then(async r => ({ ok: r.ok, data: await r.json() }));
+        if (!res.ok) {
+          anyFailed = true;
+          const errMsg = esc(res.data?.error || '更新失败');
+          if (isFleetMode) setStatus('local', `<span class="pill bad">更新失败</span> <span class="hint">${errMsg}</span>`);
+          else body.innerHTML = `<div class="banner bad"><div>更新没成功：${errMsg}</div></div>`;
+        } else {
+          anyUpdated = true;
+          const nextVer = fmtVersion(res.data.upgradedVersion || res.data.currentVersion, res.data.upgradedTo || res.data.currentSha);
+          if (!res.data.needsRestart) {
+            if (isFleetMode) setStatus('local', `<span class="pill ok">已是最新 ${esc(nextVer)}</span>`);
+            else body.innerHTML = `<div class="banner ok"><div>已经是最新版本（${esc(nextVer)}）</div></div>`;
+          } else {
+            const busy = await isNodeBusyNow('local');
+            if (busy) {
+              if (isFleetMode) setStatus('local', `<span class="pill ok">代码已更新 ${esc(nextVer)}</span> <span class="hint">本机正在干活，任务完成后点重启生效</span>`);
+              else body.innerHTML = `<div class="banner ok"><div>代码已更新到 <b>${esc(nextVer)}</b>，本机正在干活，任务完成后点重启生效</div></div>`;
+            } else if ((state.localConfig ?? state.config)?.canRestart !== false) {
+              restartedLocal = true;
+              state.updateAvailable = false;
+              if (applyBtn) applyBtn.style.display = 'none';
+              if (isFleetMode) setStatus('local', `<span class="pill ok">已更新到 ${esc(nextVer)}，正在重启...</span>`);
+              else body.innerHTML = `<div class="banner ok"><div>已更新到 <b>${esc(nextVer)}</b>，正在重启，好了会自动刷新...</div></div>`;
+              if (isFleetMode) showToast('更新完成，正在重启本机，好了会自动刷新...');
+              const started = await restartService({ reload: true, targetNode: 'local', message: '更新好了，正在重启...' });
+              if (!started) setTimeout(() => window.location.reload(), 1000);
+            } else {
+              restartedLocal = true;
+              if (isFleetMode) setStatus('local', `<span class="pill ok">已更新到 ${esc(nextVer)}，马上刷新...</span>`);
+              else body.innerHTML = `<div class="banner ok"><div>已更新到 <b>${esc(nextVer)}</b>，马上刷新页面...</div></div>`;
+              setTimeout(() => window.location.reload(), 800);
+            }
+          }
+        }
+      } catch (err) {
+        anyFailed = true;
+        if (isFleetMode) setStatus('local', `<span class="pill bad">更新失败</span> <span class="hint">${esc(err.message)}</span>`);
+        else body.innerHTML = `<div class="banner bad"><div>更新没成功：${esc(err.message)}</div></div>`;
+      }
+    }
+
+    if (!restartedLocal) {
+      if (!anyFailed && anyUpdated && uniqueIds.length === fleetUpgradeCandidates.length) {
+        state.updateAvailable = false;
+        if (applyBtn) applyBtn.style.display = 'none';
+      }
+      await refresh({ fresh: true });
+    }
+  } finally {
+    if (!restartedLocal) {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = prevBtnText;
+      }
+      if (applyBtn && applyBtn !== triggerBtn) applyBtn.disabled = false;
+      document.querySelectorAll('#umBody [data-um-one]').forEach(b => { b.disabled = false; });
+    }
+  }
+}
+
+async function openUpgradeModal(targetOverride = null) {
+  const modal = document.getElementById('upgradeModal');
+  if (!modal.open) modal.showModal();
+  const explicit = typeof targetOverride === 'string' ? targetOverride : null;
+  const target = explicit || (hasPeers() && state.activeNode === 'ALL' ? 'ALL' : realNode(state.activeNode));
+  upgradeModalTarget = target;
+  fleetUpgradeCandidates = [];
+
+  const titleEl = document.getElementById('umTitle');
+  const body = document.getElementById('umBody');
+  const applyBtn = document.getElementById('umApply');
+  const checkAllBtn = document.getElementById('umCheckAll');
+  const verEl = document.getElementById('umVersion');
+  applyBtn.style.display = 'none';
+  applyBtn.disabled = false;
+
+  if (target === 'ALL' && hasPeers()) {
+    if (titleEl) titleEl.textContent = '检查更新 · 全部电脑';
+    if (checkAllBtn) checkAllBtn.style.display = 'none';
+    body.textContent = '正在检查全部电脑的版本...';
+    verEl.textContent = '';
+
+    const nodes = state.fleet?.nodes?.length
+      ? state.fleet.nodes
+      : [
+          { id: 'local', name: state.localConfig?.pc || '本机', isLocal: true, online: true },
+          ...(state.localConfig?.peers ?? []).map(p => ({ id: p.id, name: p.name, online: false })),
+        ];
+    const results = await Promise.all(nodes.map(async node => {
+      if (!node.online && !node.isLocal) return { node, offline: true };
+      const res = await checkNodeUpgrade(node.isLocal ? 'local' : node.id);
+      return { node, ...res };
+    }));
+    const updatable = results.filter(r => r.ok && !r.data.upToDate);
+    const failed = results.filter(r => !r.offline && !r.ok);
+    const offlineCnt = results.filter(r => r.offline).length;
+    const onlineChecked = results.length - offlineCnt;
+    fleetUpgradeCandidates = updatable.map(r => (r.node.isLocal ? 'local' : r.node.id));
+    state.updateAvailable = updatable.length > 0;
+    verEl.textContent = `已检查 ${onlineChecked} 台电脑`;
+
+    let summaryHtml = '';
+    if (updatable.length > 0) {
+      summaryHtml = `<div class="banner"><div>有 <b>${updatable.length}</b> 台电脑可更新${offlineCnt ? `（${offlineCnt} 台离线已跳过）` : ''}</div></div>`;
+      const sampleCommits = updatable[0].data.commits || [];
+      if (sampleCommits.length) {
+        summaryHtml += `<details style="margin-top:8px;"><summary>查看更新内容（${sampleCommits.length} 条）</summary><pre style="margin:6px 0 0;">${esc(sampleCommits.join('\n'))}</pre></details>`;
+      }
+      applyBtn.style.display = 'inline-flex';
+      applyBtn.textContent = `一键更新全部 (${updatable.length} 台)`;
+    } else if (failed.length === 0) {
+      summaryHtml = `<div class="banner ok"><div>全部在线电脑已是最新版本</div></div>`;
+    } else {
+      summaryHtml = `<div class="banner bad"><div>部分电脑检查失败，请看下方详情</div></div>`;
+    }
+
+    const rowsHtml = results.map(r => {
+      const id = r.node.isLocal ? 'local' : r.node.id;
+      const label = `${esc(r.node.name)}${r.node.isLocal ? ' (本机)' : ''}`;
+      const busy = (r.node.status?.activeRuns ?? []).length > 0;
+      const busyPill = busy ? '<span class="pill">正在干活</span>' : '';
+      let verText = fmtVersion(r.node.version);
+      let statusHtml = '';
+      if (r.offline) {
+        statusHtml = '<span class="pill">离线</span>';
+      } else if (!r.ok) {
+        statusHtml = `<span class="pill bad">检查失败</span> <span class="hint">${esc(r.error)}</span>`;
+      } else if (r.data.upToDate) {
+        verText = fmtVersion(r.data.currentVersion, r.data.currentSha) || verText;
+        statusHtml = `${busyPill}<span class="pill ok">已是最新</span>`;
+      } else {
+        verText = fmtVersion(r.data.currentVersion, r.data.currentSha) || verText;
+        const targetVer = fmtVersion(r.data.latestVersion, r.data.latestSha);
+        statusHtml = `${busyPill}<span class="pill warn">可更新 ${r.data.behindCount} 处</span><span class="upgrade-row-ver">→ ${esc(targetVer)}</span><button type="button" class="sm" data-um-one="${esc(id)}">更新这台</button>`;
+      }
+      return `<div class="upgrade-row" data-um-row="${esc(id)}">` +
+        `<div class="upgrade-row-main"><b>${label}</b><span class="upgrade-row-ver">${verText ? esc(verText) : '—'}</span></div>` +
+        `<div class="upgrade-row-status" data-um-status="${esc(id)}">${statusHtml}</div>` +
+        `</div>`;
+    }).join('');
+    body.innerHTML = `${summaryHtml}<div class="upgrade-list">${rowsHtml}</div>`;
+    body.querySelectorAll('[data-um-one]').forEach(btn => {
+      btn.onclick = () => runNodesUpgrade([btn.dataset.umOne], btn);
+    });
+    render();
+    return;
+  }
+
+  if (titleEl) titleEl.textContent = `检查更新 · ${nodeName(target)}`;
+  if (checkAllBtn) checkAllBtn.style.display = hasPeers() ? 'inline-flex' : 'none';
+  body.textContent = '正在检查更新...';
+  verEl.textContent = '';
+
+  const res = await checkNodeUpgrade(target);
+  if (!res.ok) {
+    body.innerHTML = `<span style="color:var(--bad);">检查失败：${esc(res.error)}</span>`;
+    return;
+  }
+  const d = res.data;
+  const curVer = fmtVersion(d.currentVersion, d.currentSha);
+  const nextVer = fmtVersion(d.latestVersion, d.latestSha);
+  verEl.textContent = `当前版本：${curVer}`;
+  if (d.upToDate) {
+    state.updateAvailable = false;
+    body.innerHTML = `<div class="banner ok"><div>已经是最新版本（${esc(curVer)}）</div></div>`;
+  } else {
+    state.updateAvailable = true;
+    fleetUpgradeCandidates = [target];
+    applyBtn.style.display = 'inline-flex';
+    applyBtn.textContent = '一键更新并重启';
+    body.innerHTML = `<div class="banner"><div>有新版本：<b>${esc(curVer)}</b> → <b>${esc(nextVer)}</b>，共 ${d.behindCount} 处更新</div></div>` +
+      `<pre>${esc((d.commits || []).join('\n'))}</pre>` +
+      `<div class="hint">更新前会先自己检查一遍，有问题就不换，继续用现在的版本。</div>`;
+  }
+  render();
 }
 
 async function toggleAutoStart(enable, btn) {
@@ -368,15 +638,32 @@ async function restartService({ reload = true, message = '正在重启，好了�
 async function switchNode(nodeId) {
   state.activeNode = nodeId;
   state.ghRepos = null;
-  state.repo = 'ALL';
-  if (nodeId !== 'local' && nodeId !== 'ALL') {
+  if (nodeId !== 'ALL') {
+    state.nodeTaskScope = 'node';
+    if (state.repo !== 'ALL') {
+      const targetProjs = nodeId === 'local'
+        ? state.localConfig?.projects
+        : state.fleet?.nodes?.find(n => n.id === nodeId)?.projects;
+      if (Array.isArray(targetProjs) && !targetProjs.some(p => p.repo === state.repo)) {
+        state.repo = 'ALL';
+      }
+    }
+  }
+  const remoteSwitch = nodeId !== 'local' && nodeId !== 'ALL';
+  state.nodeLoading = remoteSwitch;
+  if (remoteSwitch) {
     state.doctor = null;
     state.status = null;
     state.signin = null;
     state.accounts = null;
     render();
   }
-  await refresh({ includeGithub: nodeId !== 'ALL' });
+  try {
+    await refresh({ includeGithub: nodeId !== 'ALL' });
+  } finally {
+    state.nodeLoading = false;
+    render();
+  }
 }
 
 async function renderPeersModal() {
@@ -680,8 +967,10 @@ document.getElementById('peerAddBtn').onclick = async () => {
 
 document.getElementById('btnRelay').onclick = () => openRelayModal('network');
 document.getElementById('btnNodeSettings').onclick = () => openRelayModal('general');
-document.getElementById('btnUpgrade').onclick = openUpgradeModal;
-document.getElementById('umRecheck').onclick = openUpgradeModal;
+document.getElementById('btnUpgrade').onclick = () => closeSettingsThen(() => openUpgradeModal());
+document.getElementById('btnUpgradeMenu')?.addEventListener('click', () => openUpgradeModal());
+document.getElementById('umRecheck').onclick = () => openUpgradeModal(upgradeModalTarget);
+document.getElementById('umCheckAll')?.addEventListener('click', () => openUpgradeModal('ALL'));
 
 document.querySelectorAll('input[name="rmMode"]').forEach(el => {
   el.onchange = updateRelayModeUi;
@@ -803,38 +1092,10 @@ document.getElementById('rmSave').onclick = async () => {
 
 document.getElementById('umApply').onclick = async () => {
   const btn = document.getElementById('umApply');
-  const body = document.getElementById('umBody');
-  btn.disabled = true;
-  btn.textContent = '正在更新...';
-  try {
-    const res = await fetch(apiUrl('/api/control/upgrade'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ checkOnly: false }),
-    }).then(async r => ({ ok: r.ok, data: await r.json() }));
-    if (!res.ok) {
-      body.innerHTML += `<div class="banner bad" style="margin-top:8px;"><div>更新没成功：${esc(res.data.error)}</div></div>`;
-      return;
-    }
-    state.updateAvailable = false;
-    btn.style.display = 'none';
-    const nextSha = res.data.upgradedTo || res.data.currentSha;
-    if (state.config?.canRestart !== false) {
-      body.innerHTML = `<div class="banner ok"><div>已更新到 <b>${esc(nextSha)}</b>，正在重启，好了会自动刷新...</div></div>`;
-      const started = await restartService({ reload: true, message: '更新好了，正在重启...' });
-      if (!started) {
-        setTimeout(() => window.location.reload(), 1000);
-      }
-    } else {
-      body.innerHTML = `<div class="banner ok"><div>已更新到 <b>${esc(nextSha)}</b>，马上刷新页面...</div></div>`;
-      setTimeout(() => window.location.reload(), 800);
-    }
-  } catch (err) {
-    body.innerHTML += `<div class="banner bad" style="margin-top:8px;"><div>更新没成功：${esc(err.message)}</div></div>`;
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '更新';
-  }
+  const ids = fleetUpgradeCandidates.length
+    ? [...fleetUpgradeCandidates]
+    : [upgradeModalTarget && upgradeModalTarget !== 'ALL' ? upgradeModalTarget : 'local'];
+  await runNodesUpgrade(ids, btn);
 };
 
 // Every pause button: the words change at once and the new state shows as soon as it is confirmed.
