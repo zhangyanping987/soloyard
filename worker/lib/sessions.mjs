@@ -54,7 +54,7 @@ export function unresolvedConflicts(workspaceDir, files = []) {
 export function restoreWork(workspaceDir, { sha, runId, conflicts: left = [] }, baseSha) {
   const nothing = { restored: false, conflicts: [], kept: [] };
   if (!/^[0-9a-f]{40}$/.test(sha ?? '')) return nothing;
-  const git = (...args) => gitExec(workspaceDir, args, { env: { ...process.env, GIT_LFS_SKIP_SMUDGE: '1' } });
+  const git = (...args) => gitExec(workspaceDir, ['-c', 'user.name=Soloyard', '-c', 'user.email=soloyard@local', ...args], { env: { ...process.env, GIT_LFS_SKIP_SMUDGE: '1' } });
   const unmerged = () => git('diff', '--name-only', '--diff-filter=U', '-z').split('\0').filter(f => f && f !== ENVELOPE_FILENAME);
   try {
     if (git('log', '-F', `--grep=[run:${runId}]`, '--format=%h', '-n', '1', baseSha).trim()) return nothing; // already merged
