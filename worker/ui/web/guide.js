@@ -297,6 +297,18 @@
   }
 
   // What is picked right now, otherwise what was saved, otherwise what this computer already does.
+  // No project at all, or one that has to do with GitHub.
+  function needsGithub() {
+    const projects = wiz.config?.projects ?? [];
+    return !projects.length || projects.some(p => !p.store || p.merging?.by === 'github');
+  }
+
+  // Who tests and merges the projects there are, which need not be the main computer.
+  function mergingNow() {
+    const who = (wiz.config?.projects ?? []).map(p => p.merging && (p.merging.by === 'github' ? 'GitHub' : p.merging.computer)).filter(Boolean);
+    return [...new Set(who)].join('、');
+  }
+
   function currentSetup() {
     if (wiz.setup) return wiz.setup;
     const cfg = wiz.config && !wiz.config.__err ? wiz.config : {};
@@ -345,7 +357,7 @@
     if (stepId === 'github') {
       if (!gh) return { status: 'todo', badge: '待检', summary: '未能读取登录状态' };
       if (gh.loggedIn) return { status: 'ok', badge: '已登录', summary: `@${gh.username || 'ok'}` };
-      return { status: 'todo', badge: '待登录', summary: '需连接 GitHub 仓库' };
+      return { status: 'idle', badge: '可不登', summary: '项目放在 GitHub 上才要登录' };
     }
 
     if (stepId === 'relay') {
@@ -583,6 +595,7 @@
           <label><span>做完的活由谁测试并合并</span><select id="wizMerge">${options({ computer: '主电脑（免费，要开着）', github: 'GitHub（会用掉免费额度）' }, cur.merge)}</select></label>
         </div>
       </details>
+      ${mergingNow() ? `<p class="guide-sub">现在的项目实际由它测试合并：<b>${esc(mergingNow())}</b></p>` : ''}
       ${many ? `<h3 style="margin:14px 0 8px;">现在这台电脑是</h3>
       <div class="wiz-modes two">${card('wiz-mode', 'hub', activeMode === 'hub', '主电脑', '在这里派任务、看所有电脑的进度，也可以自己干活。')}${card('wiz-mode', 'worker', activeMode === 'worker', '干活的电脑', '由主电脑派任务，这台上的 AI 自动接活。')}</div>` : ''}
       ${onRelay ? '<div class="wiz-banner warn">这台电脑已经连着云服务器，会继续用它收通知。</div>' : ''}`;
@@ -828,6 +841,7 @@
     const showForms = !logged || wiz.switchGhOpen;
 
     panel.innerHTML = `${head}
+      ${logged ? '' : '<p class="guide-sub">不想用 GitHub 也行：这一步直接跳过，项目可以存在自己的电脑上。</p>'}
       ${logged ? `<div class="wiz-banner ok">已检测到登录账号：<b>@${esc(gh.username || 'ok')}</b>（方式：${esc(gh.methodLabel || gh.method || 'token')}）
         ${gh.reusedLocal ? '<span class="badge ok">已自动复用本机</span>' : ''}
         <span style="margin-left:auto;display:inline-flex;gap:8px;">
@@ -952,7 +966,7 @@
     panel.innerHTML = `${head}
       <p class="guide-sub">几台电脑要连同一个云服务器，才能互相看见、收到新任务的通知。把云服务器给出的加入命令粘贴到下面。</p>
       <div class="wiz-kv-grid">
-        <div class="wiz-kv"><span>怎么知道有新任务</span><b>${mode === 'bell-sse' ? '云服务器通知，几秒内' : '自己定时看 GitHub'}</b></div>
+        <div class="wiz-kv"><span>怎么知道有新任务</span><b>${mode === 'bell-sse' ? '云服务器通知，几秒内' : '自己定时看有没有新改动'}</b></div>
         <div class="wiz-kv"><span>连接状态</span><b>${connected ? '✅ 正常' : '还没连上'}</b></div>
         <div class="wiz-kv"><span>云服务器地址</span><b>${esc(baseUrl || '未配置')}</b></div>
       </div>
@@ -1141,7 +1155,7 @@
       <div class="sub-box">
         <div class="guide-row-head" style="margin-bottom:6px;">
           <h3>已连接的电脑 (${peers.length})</h3>
-          ${peers.length > 0 && wiz.github?.loggedIn ? '<button type="button" class="sm primary" id="btnWizSyncGhAll">把 GitHub 登录同步到全部电脑</button>' : ''}
+          ${peers.length > 0 && wiz.github?.loggedIn && needsGithub() ? '<button type="button" class="sm primary" id="btnWizSyncGhAll">把 GitHub 登录同步到全部电脑</button>' : ''}
         </div>
         ${peers.length === 0 ? '<p>还没有连接别的电脑。</p>' : peers.map(p => {
           const isRelay = String(p.url || '').startsWith('relay://');
@@ -1154,7 +1168,7 @@
               <span class="meta">${isRelay ? '云服务器' : '局域网'}${p.version?.sha ? ` · ${esc(p.version.sha)}` : ''}${clis.length ? ` · AI 工具 ${readyCnt}/${clis.length}` : ''}</span>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button type="button" class="sm" data-sync-gh="${esc(p.id)}"${wiz.github?.loggedIn ? '' : ' disabled'}>同步 GitHub${helpTip('把这台的 GitHub 登录加密发给那台电脑，它就不用再登录。')}</button>
+              ${needsGithub() ? `<button type="button" class="sm" data-sync-gh="${esc(p.id)}"${wiz.github?.loggedIn ? '' : ' disabled'}>同步 GitHub${helpTip('把这台的 GitHub 登录加密发给那台电脑，它就不用再登录。')}</button>` : ''}
               <button type="button" class="sm" data-rm-peer="${esc(p.id)}" data-rm-name="${esc(p.name)}">移除</button>
             </div>
           </div>`;
@@ -1411,9 +1425,10 @@
           <label>${repos.length ? '或者直接填' : 'GitHub 上的项目'}<input type="text" id="wizProjRepo" placeholder="例如 your-org/my-app" value="${esc(wiz.pickRepo ?? '')}" /></label>
           <label>中文名（可不填）<input type="text" id="wizProjName" placeholder="例如 我的小店" /></label>
         </div>
-        ${wiz.github?.loggedIn ? `<details style="margin:6px 0;"><summary>还没有项目？新建一个</summary>
-          <div class="wiz-btn-row" style="align-items:center;"><input type="text" id="wizNewName" placeholder="英文名，例如 my-shop" style="flex:1;" /><button type="button" class="sm" id="btnWizNewRepo">建好并选中</button></div>
-          <div class="meta">会在你的 GitHub 里建一个别人看不到的私有项目。</div></details>` : ''}
+        <details style="margin:6px 0;" ${wiz.github?.loggedIn ? '' : 'open'}><summary>还没有项目，或者不想用 GitHub？新建一个</summary>
+          <div class="wiz-form-row"><input type="text" id="wizNewName" aria-label="新项目的英文名" placeholder="英文名，例如 my-shop" /><input type="text" id="wizNewFolder" aria-label="已有的文件夹" placeholder="已经有文件了？填文件夹的完整路径（可不填）" /></div>
+          <div class="wiz-btn-row"><button type="button" class="sm primary" id="btnWizNewHere">存在这台电脑</button>${wiz.github?.loggedIn ? '<button type="button" class="sm" id="btnWizNewRepo">建在我的 GitHub</button>' : ''}</div>
+          <div class="meta">存在这台电脑：不用 GitHub 账号，免费，这台电脑要开着。建在 GitHub：别人看不到的私有项目，文件夹里的东西要自己传上去。</div></details>
         <div class="wiz-btn-row" style="align-items:center;">
           <label class="wiz-chk"><input type="radio" name="wizRoleMode" value="preset"${team === 'none' ? '' : ' checked'} /> 这台电脑来干活</label>
           <label class="wiz-chk"><input type="radio" name="wizRoleMode" value="board"${team === 'none' ? ' checked' : ''} /> 只看进度，让别的电脑干</label>
@@ -1431,7 +1446,7 @@
           <label><span>成果合到哪个分支${helpTip('AI 做完的东西先合到这里，一般用 dev。正式的 main 由你自己决定什么时候更新。')}</span><input type="text" id="wizProjBranch" value="${esc(wiz.pickBranch || 'dev')}" /></label></details>
         <div class="wiz-btn-row">
           <button type="button" class="primary" id="btnWizAddProj">加入项目</button>
-          ${wiz.replaceAsk ? '<button type="button" id="btnWizReplace">换成新的，再加入</button><span class="hint">旧文件在 GitHub 的历史记录里，随时找得回来</span>' : ''}
+          ${wiz.replaceAsk ? '<button type="button" id="btnWizReplace">换成新的，再加入</button><span class="hint">旧文件在项目的历史记录里，随时找得回来</span>' : ''}
         </div>
       </div>`;
 
@@ -1458,20 +1473,26 @@
       const key = e.target.closest('[data-team]')?.dataset.team;
       if (key) { keep(); wiz.team = key; renderWizard(); }
     };
-    const btnNew = document.getElementById('btnWizNewRepo');
-    if (btnNew) {
-      btnNew.onclick = async () => {
-        btnNew.disabled = true;
+    const createWith = (id, make) => {
+      const btn = document.getElementById(id);
+      if (!btn) return;
+      btn.onclick = async () => {
+        btn.disabled = true;
         try {
-          const { repo } = await apiPost('/api/github-repos', { name: document.getElementById('wizNewName').value });
+          const name = await make(document.getElementById('wizNewName').value.trim());
           keep();
-          wiz.pickRepo = repo.nameWithOwner;
-          wiz.ghRepos = [repo, ...repos];
-          setStepMsg(`建好了：${repo.nameWithOwner}，接着选团队、点“加入项目”`, 'ok');
+          wiz.pickRepo = name;
+          setStepMsg(`建好了：${name}，接着选团队、点“加入项目”`, 'ok');
         } catch (err) { setStepMsg(err.message, 'bad'); }
         renderWizard();
       };
-    }
+    };
+    createWith('btnWizNewHere', async name => (await apiPost('/api/store/new', { name, folder: document.getElementById('wizNewFolder').value.trim() })).repo);
+    createWith('btnWizNewRepo', async name => {
+      const { repo } = await apiPost('/api/github-repos', { name });
+      wiz.ghRepos = [repo, ...repos];
+      return repo.nameWithOwner;
+    });
     const btnSync = document.getElementById('btnWizSyncProjects');
     if (btnSync) {
       btnSync.onclick = async () => {

@@ -24,7 +24,7 @@ const MAX_PATCH = 100_000;
 // The only things that can be run from an AI's answer, each still behind the user's click.
 export const FIXES = {
   recheck: { label: '重新检测', what: '重新检测这台电脑和 AI 工具', calls: [['GET', '/api/doctor?refresh=1']] },
-  resync: { label: '重新读取任务', what: '重新从 GitHub 读一遍任务', calls: [['POST', '/api/control/resync']] },
+  resync: { label: '重新读取任务', what: '重新读一遍任务表', calls: [['POST', '/api/control/resync']] },
   resume: { label: '恢复接活', what: '暂停了接活，恢复它', calls: [['POST', '/api/control/resume']] },
   tools: { label: '补上基础工具', what: '缺 git-lfs、gh 这类基础工具', calls: [['POST', '/api/environment/install']] },
   restart: { label: '重启 soloyard', what: '后台卡住或状态不对', calls: [['POST', '/api/control/restart']] },

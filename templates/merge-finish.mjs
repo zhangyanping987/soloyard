@@ -62,6 +62,24 @@ export function planRefusal(planText, envelope) {
   return '';
 }
 
+// Work that only needs the AI to try again goes back to it by itself, this often since a person or a reviewer last spoke.
+const RETRY_LIMIT = 2;
+
+export function retriesSinceReply(note) {
+  const text = String(note ?? '');
+  const from = [...text.matchAll(/(?:打回|回答) \d{4}-/g)].pop()?.index ?? 0;
+  return (text.slice(from).match(/自动续做 \d{4}-/g) ?? []).length;
+}
+
+// Text from an AI, a file name or a test must not pass for a step of the record.
+const unmarked = text => String(text ?? '').replace(/(打回|回答|提问|自动续做|不做了|放回|换人|要用户定|负责人拿不准|待复核(?: (?:lead|gm))?)(?=：|\s*\d{4}-)/g, '$1 -').replaceAll('验收通过', '自查通过');
+// A clause that is nothing but an order would count, even inside the record (see systemText in the worker).
+const noOrders = text => String(text ?? '').replace(/(^|[；;。，,|]\s*)((?:等 ?\d|(?:改|换|现)?由[^，,；;。|]{1,14}?做|并行[A-Z]|(?:节点|node|需|needs|占|slots)\s*[:：]|用户当面叫)[^；;。，,|]*)/g,
+  (all, before, order) => before + order.replace(/^等 ?/, '等第').replace(/由/, '经').replace(/^并行/, '并行-').replace(/\s*[:：]/, ' ').replace('用户当面叫', '当面叫'));
+// Words that steer who does a task and when are broken up too (plainNote in the worker does the same).
+const inert = (text, max) => unmarked(sanitizeCell(text, max)).replace(/[；;]/g, '，').replace(/要用户定|负责人拿不准|用户当面叫|待复核/g, '')
+  .replace(/等 ?(?=\d)/g, '等第').replace(/并行(?=[A-Z])/g, '并行-').replace(/由(?=[^，,；;。|]{1,40}?做)/g, '经').replace(/(需|占|节点|needs|slots|node)\s*[:：]/gi, '$1 ');
+
 export function updatePlanRow(planText, envelope) {
   const taskId = Number(envelope?.task);
   if (!Number.isInteger(taskId) || taskId <= 0) return { changed: false, text: planText };
@@ -72,7 +90,7 @@ export function updatePlanRow(planText, envelope) {
     partial: '已做',
     blocked: '阻塞',
   };
-  const nextState = statusMap[envelope.status];
+  let nextState = statusMap[envelope.status];
   if (!nextState) return { changed: false, text: planText };
 
   const prefix = envelope.status === 'partial' ? '部分：' : envelope.status === 'blocked' ? '阻塞：' : '';
@@ -80,8 +98,18 @@ export function updatePlanRow(planText, envelope) {
   const dur = durationText(envelope.startedAt, envelope.finishedAt);
   const doer = sanitizeCell(`${envelope.role}@${envelope.pc}（${envelope.cli}）`, 60);
   // Only a reviewer may write the acceptance mark; a worker's own summary must not count as one.
-  const summary = sanitizeCell(envelope.headline || envelope.summary, 200).replaceAll('验收通过', '自查通过');
-  const addition = `执行：${doer}，完成 ${stamp}（用时 ${dur}）${summary ? `，${prefix}${summary}` : prefix ? `，${prefix}待处理` : ''}`;
+  const summary = noOrders(unmarked(sanitizeCell(envelope.headline || envelope.summary, 200)));
+  const done = `执行：${doer}，完成 ${stamp}（用时 ${dur}）`;
+  const retry = envelope.status === 'blocked' && envelope.retry?.why ? envelope.retry : null;
+  let sentBack = false;
+  const added = oldNote => {
+    if (!retry) return `${done}${summary ? `，${prefix}${summary}` : prefix ? `，${prefix}待处理` : ''}`;
+    if (retriesSinceReply(oldNote) >= RETRY_LIMIT) return `${done}，阻塞：${inert(retry.why, 400)}（自动改了 ${RETRY_LIMIT} 次还没好）`;
+    sentBack = true;
+    nextState = '未做';
+    const said = noOrders(unmarked(sanitizeCell(retry.said, 160)));
+    return `${done}${said ? `，${said}` : ''}；自动续做 ${beijingStamp()}：${inert(retry.why, 700)}`;
+  };
 
   const eol = planText.includes('\r\n') ? '\r\n' : '\n';
   const lines = planText.split(/\r?\n/);
@@ -96,12 +124,13 @@ export function updatePlanRow(planText, envelope) {
     const title = parts[2].trim();
     const source = parts[3].trim();
     const oldNote = parts.slice(5).join('|').replace(/[| ]+$/, '').trim();
+    const addition = added(oldNote);
     const nextNote = oldNote ? `${oldNote}；${addition}` : addition;
     changed = true;
     return `| ${id} | ${title} | ${source} | ${nextState} | ${nextNote} |`;
   });
 
-  return { changed, text: updated.join(eol) };
+  return { changed, text: updated.join(eol), ...(sentBack ? { sentBack } : {}) };
 }
 
 export function renderPrProofOfWork(env, target = process.env.TARGET_BRANCH || 'dev') {
@@ -110,13 +139,14 @@ export function renderPrProofOfWork(env, target = process.env.TARGET_BRANCH || '
     partial: `🟡 部分交付（已合入 ${target}，请验收）`,
     blocked: `⛔ 已阻塞（未合入 ${target}，请处理）`,
   }[env.status] ?? String(env.status);
+  const state = env.retry && env.sentBack !== false ? `↩️ 没合入 ${target}，系统让它接着改（改两次还不行才停下来）` : statusLabel;
 
   const lines = [
     '执行：自动通知',
     '',
     `### 工作证明（Proof of Work）— 任务 #${env.task}`,
     '',
-    `- **状态**：${statusLabel}`,
+    `- **状态**：${state}`,
     `- **执行**：\`${env.role}\` @ \`${env.pc}\`（CLI: \`${env.cli}\` / 模型: \`${env.model ?? 'default'}\`）`,
     `- **耗时**：${durationText(env.startedAt, env.finishedAt)}（runId: \`${env.runId}\`，epoch: \`${env.epoch}\`）`,
     `- **改动**：${env.filesChanged ?? 0} 个文件（+${env.insertions ?? 0} / -${env.deletions ?? 0}）`,
@@ -225,7 +255,7 @@ function runCiTests(policyPath) {
 // A task whose re-run failed becomes `blocked`: it must not merge, and must not stay
 // claimable either, or a worker would redo it every time the lease expires.
 // With `requireTests`, "nothing was tested" is not a pass either.
-export function applyVerifyResult(envelope, { result, tests, policy = {}, where = 'GitHub ' } = {}) {
+export function applyVerifyResult(envelope, { result, tests, policy = {}, where = 'GitHub ', tail = '' } = {}) {
   if (!['done', 'partial'].includes(envelope?.status)) return envelope;
   if (result === 'success' && tests === 'conflict') return markBlocked(envelope, CONFLICT);
   if (result === 'success') {
@@ -237,7 +267,10 @@ export function applyVerifyResult(envelope, { result, tests, policy = {}, where 
     return { ...envelope, ciTests: tests === 'passed' ? 'passed' : 'skipped' };
   }
   const reason = `${where}重跑测试${result === 'failure' ? '没通过' : '没跑完'}`;
-  return { ...envelope, status: 'blocked', ciTests: 'failed', headline: `${reason}，没有合并`, summary: `${reason}，没有合并。${envelope.summary ?? ''}` };
+  // A failure the AI can look into; a run that was cut off says nothing about the work.
+  const end = String(tail).replace(/\s+/g, ' ').trim().slice(-300);
+  const retry = result === 'failure' ? { why: `${reason}，没有合并。改到测试通过再交${end ? `。输出末尾：${end}` : ''}`, said: envelope.headline ?? '' } : null;
+  return { ...envelope, status: 'blocked', ciTests: 'failed', headline: `${reason}，没有合并`, summary: `${reason}，没有合并。${envelope.summary ?? ''}`, ...(retry ? { retry } : {}) };
 }
 
 const CONFLICT = '和别人刚合并的改动冲突，没有合并';
@@ -250,7 +283,9 @@ export function targetMoved(envelope, policy = {}) {
 }
 
 export function markBlocked(envelope, reason) {
-  return { ...envelope, status: 'blocked', headline: reason, summary: `${reason}。${envelope.summary ?? ''}` };
+  const retry = reason === CONFLICT && ['done', 'partial'].includes(envelope.status)
+    ? { why: `${CONFLICT}。把刚合并的改动和你的合在一起，两边都保留，再交`, said: envelope.headline ?? '' } : null;
+  return { ...envelope, status: 'blocked', headline: reason, summary: `${reason}。${envelope.summary ?? ''}`, ...(retry ? { retry } : {}) };
 }
 
 export const claimIsFor = (claim, envelope) => claim?.runId === envelope.runId && Number(claim.epoch) === Number(envelope.epoch) && claim.status !== 'quota_wait';
@@ -318,6 +353,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process
       const envelope = JSON.parse(fs.readFileSync(envPath, 'utf8'));
       const current = fs.readFileSync(planPath, 'utf8');
       const out = updatePlanRow(current, envelope);
+      // Stopped for good after all: the card on the pull request must not say that it goes on.
+      if (envelope.retry) fs.writeFileSync(envPath, JSON.stringify({ ...envelope, sentBack: Boolean(out.sentBack) }, null, 2));
       if (out.changed) {
         fs.writeFileSync(planPath, out.text, 'utf8');
         console.log(`Updated task #${envelope.task} in ${planPath} -> ${envelope.status}.`);

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -9,6 +10,7 @@ import { buildAutoStartSpec } from '../worker/lib/platform.mjs';
 import { FleetRunner } from '../worker/runner.mjs';
 import { signinInstalled } from '../worker/lib/signin.mjs';
 import { createUiServer } from '../worker/ui/server.mjs';
+import { mergeFleetTasks, rereadOnTaskChange } from '../worker/ui/peers-routes.mjs';
 
 function req(port, method, reqPath, body = null, extraHeaders = {}) {
   const raw = body ? JSON.stringify(body) : '';
@@ -1276,5 +1278,77 @@ test('local login reuse helpers and resolveEffectiveNodeRole work without leakin
     assert.equal(san.effectiveNodeRole, 'worker');
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('the board follows the newest reading of the task list and what each computer is doing now', () => {
+  const node = (id, tasks, activeRuns = [], online = true) => ({ id, name: id, online, status: online ? { pc: id, activeRuns } : null, tasks });
+  const t = (status, planAt, readAt, more = {}) => ({ repo: 'o/r', id: 10, status, planAt, readAt, ...more });
+  const status = (...nodes) => mergeFleetTasks(nodes)[0];
+  const run = { repo: 'o/r', task: 10 };
+  assert.equal(status(node('hub', [t('blocked', 200, 210)]), node('b', [t('running', 100, 190, { claim: { pc: 'laptop' } })])).status, 'blocked', 'an old “working on it” does not hide the end');
+  assert.equal(status(node('hub', [t('done', 200, 210)]), node('b', [t('review', 100, 220)])).status, 'done', 'the list counts, not who looked last');
+  assert.equal(status(node('hub', [t('todo', 200, 210)]), node('b', [t('running', 100, 190)], [run])).sourceNode, 'b', 'a run shows at once');
+  assert.equal(status(node('hub', [t('todo', 200, 210)]), node('b', [t('running', 100, 190)], [run], false)).status, 'todo', 'not from a computer that is gone');
+  const handedIn = t('running', 100, 190, { phase: 'merging', claim: { pc: 'b' } });
+  assert.equal(status(node('hub', [t('running', 100, 195, { claim: { pc: 'b' } })]), node('b', [handedIn])).phase, 'merging');
+  assert.equal(status(node('hub', [t('todo', 200, 210)]), node('b', [handedIn])).status, 'todo', 'the claim is gone: it was sent back');
+  assert.equal(status(node('hub', [t('todo')]), node('b', [t('running')])).status, 'running', 'computers with an older version');
+});
+
+test('an accepted or returned task changes on the board together with recent activity', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-decided-'));
+  try {
+    const runner = new FleetRunner({ pc: 'hub', dataDir: tmp, projects: [{ repo: 'o/r', roles: [] }] }, { baseDir: tmp });
+    runner.tasksCache = [{ repo: 'o/r', id: 1, status: 'review', planAt: 1, readAt: 1 }];
+    runner._writeAudit({ event: 'task_review', repo: 'o/r', task: 1, verdict: 'accept' });
+    assert.equal(runner.getSnapshot().tasks[0].status, 'done');
+    runner.tasksCache = [{ repo: 'o/r', id: 1, status: 'todo', planAt: 2, readAt: Date.now() + 1000 }];
+    assert.equal(runner.getSnapshot().tasks[0].status, 'todo', 'a later reading has the last word');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('the day a task was handed out is read from the history once, for unfinished ones without a note of it', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-sent-'));
+  try {
+    const repo = path.join(tmp, 'repo');
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@local', ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_COMMITTER_DATE: '2026-12-01T10:00:00Z' } });
+    execFileSync('git', ['init', '-q', '-b', 'dev', repo]);
+    fs.writeFileSync(path.join(repo, 'plan.md'), '| 1 | a | b | 未做 | x |\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'one');
+    const runner = new FleetRunner({ pc: 'hub', dataDir: path.join(tmp, 'data'), projects: [] }, { baseDir: tmp });
+    fs.mkdirSync(runner.dataDir, { recursive: true });
+    const tasks = [{ id: 1, status: 'todo', note: '' }, { id: 2, status: 'todo', note: '' }, { id: 3, status: 'done', note: '' }, { id: 4, status: 'todo', note: '派出 2026-12-31 10:00' }];
+    await runner._addDispatched('o/r', repo, 'HEAD', tasks, process.env);
+    assert.equal(tasks[0].dispatchedAt, '2026-12-01T10:00:00.000Z');
+    assert.deepEqual(tasks.slice(1).map(t => t.dispatchedAt), [undefined, undefined, undefined]);
+    const saved = JSON.parse(fs.readFileSync(path.join(runner.dataDir, 'dispatched.json'), 'utf8'));
+    assert.deepEqual(Object.keys(saved), ['o/r:1', 'o/r:2']);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('a real change to the task list reads the other computers again, once', async () => {
+  let asked = 0;
+  const server = http.createServer((req, res) => { asked += 1; res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{}'); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const runner = { config: { ui: { peers: [{ id: 'a', name: 'a', url: `http://127.0.0.1:${server.address().port}`, token: 't' }] } }, tasksCache: [{ repo: 'o/r', id: 1, status: 'todo' }], activeClaims: [] };
+    const seen = [];
+    const settle = () => new Promise(resolve => setTimeout(resolve, 300));
+    rereadOnTaskChange(runner, evt => seen.push(evt), { minMs: 0 });
+    await settle();
+    const first = asked;
+    assert.ok(first > 0);
+    rereadOnTaskChange(runner, evt => seen.push(evt), { minMs: 0 });
+    await settle();
+    assert.equal(asked, first, 'nothing changed');
+    runner.tasksCache = [{ repo: 'o/r', id: 1, status: 'running' }];
+    rereadOnTaskChange(runner, evt => seen.push(evt), { minMs: 0 });
+    await settle();
+    assert.ok(asked > first);
+  } finally {
+    server.closeAllConnections();
+    server.close();
   }
 });

@@ -89,6 +89,72 @@ export function pruneOrphanWorkspaces(workspacesDir, {
   return { checked, removed, kept, skippedDirty, freedBytes, removedNames, skipped: false };
 }
 
+// Folders made for work that was to be put aside, when the move never happened. Anything inside keeps them.
+export function pruneEmptyRecovery(workspacesDir, { dryRun = false, now = Date.now(), minAgeMs = 10 * 60_000 } = {}) {
+  let removed = 0;
+  let names = [];
+  try { names = fs.readdirSync(workspacesDir).filter(n => n.startsWith('.recovery-')); } catch { /* no workspaces yet */ }
+  for (const name of names) {
+    const dir = path.join(workspacesDir, name);
+    try {
+      // A fresh one may be about to be filled.
+      if (now - fs.statSync(dir).mtimeMs < minAgeMs || fs.readdirSync(dir).length) continue;
+      if (!dryRun) fs.rmdirSync(dir);
+      removed += 1;
+    } catch { /* gone or in use */ }
+  }
+  return removed;
+}
+
+// Inspect non-empty .recovery-* folders so large stale leftovers surface as a disk warning without deleting work.
+export function scanRecoveryWorkspaces(workspacesDir, {
+  now = Date.now(),
+  minAgeMs = 24 * 60 * 60_000,
+  minBytes = 500 * 1024 * 1024,
+} = {}) {
+  const empty = { count: 0, totalBytes: 0, totalGb: 0, staleCount: 0, staleBytes: 0, staleGb: 0, dirs: [] };
+  if (!workspacesDir || !fs.existsSync(workspacesDir)) return empty;
+  let names = [];
+  try { names = fs.readdirSync(workspacesDir).filter(n => n.startsWith('.recovery-')); } catch { return empty; }
+  const dirs = [];
+  let totalBytes = 0;
+  let staleCount = 0;
+  let staleBytes = 0;
+  for (const name of names) {
+    const full = path.join(workspacesDir, name);
+    try {
+      const st = fs.statSync(full);
+      if (!st.isDirectory()) continue;
+      if (fs.readdirSync(full).length === 0) continue;
+      const bytes = dirSizeBytes(full);
+      const ageMs = Math.max(0, now - st.mtimeMs);
+      const stale = ageMs >= minAgeMs || bytes >= minBytes;
+      totalBytes += bytes;
+      if (stale) {
+        staleCount += 1;
+        staleBytes += bytes;
+      }
+      dirs.push({
+        name,
+        bytes,
+        gb: Number((bytes / (1024 ** 3)).toFixed(2)),
+        ageHours: Math.round(ageMs / 3_600_000),
+        stale,
+      });
+    } catch { /* gone or inaccessible */ }
+  }
+  dirs.sort((a, b) => b.bytes - a.bytes);
+  return {
+    count: dirs.length,
+    totalBytes,
+    totalGb: Number((totalBytes / (1024 ** 3)).toFixed(2)),
+    staleCount,
+    staleBytes,
+    staleGb: Number((staleBytes / (1024 ** 3)).toFixed(2)),
+    dirs,
+  };
+}
+
 export function dirSizeBytes(dirPath) {
   let total = 0;
   try {
@@ -231,6 +297,7 @@ export async function runMaintenance({
     forceDirty: forceDirtyWorkspaces,
     dryRun,
   });
+  const emptyRecovery = pruneEmptyRecovery(path.join(dataDir, 'workspaces'), { dryRun, now });
   const signin = pruneSigninState(dataDir, { maxAgeDays: 30, dryRun, now });
   return {
     ok: true,
@@ -240,6 +307,7 @@ export async function runMaintenance({
     audit,
     mirrors,
     workspaces,
+    emptyRecovery,
     signin,
   };
 }

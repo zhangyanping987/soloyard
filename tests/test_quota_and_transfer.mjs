@@ -131,7 +131,7 @@ test('removing a project clears only its own folders and is refused while it wor
     // Work that has not reached GitHub yet keeps the folder.
     fs.mkdirSync(path.dirname(runner.queueFile), { recursive: true });
     fs.writeFileSync(runner.queueFile, JSON.stringify([{ workspaceDir: ws('a_b-dev-1'), branch: 'task/1-e1' }]));
-    assert.match(runner.cleanProjectFiles('a/b', roles).note, /还没推到|没推到/);
+    assert.match(runner.cleanProjectFiles('a/b', roles).note, /没交上去/);
     assert.ok(fs.existsSync(ws('a_b-dev-1')));
     fs.writeFileSync(runner.queueFile, '[]');
     runner.cleanProjectFiles('a/b', roles);

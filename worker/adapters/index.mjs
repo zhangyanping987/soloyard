@@ -2,7 +2,7 @@
 // from `customAdaptersDir` (kept outside the open-source repository).
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import aider from './aider.mjs';
 import agy from './agy.mjs';
 import codex from './codex.mjs';
@@ -14,6 +14,25 @@ import opencode from './opencode.mjs';
 
 // Products that changed their name after people had already saved them under the old one.
 const RENAMED = { cursor: { was: ['cursor', 'cursor agent', 'cursor cli'], now: 'Grok Build' } };
+
+// Start commands this program once wrote itself. One still saved unchanged gets the current one from the plug-in file:
+// the old ones print nothing until the end and cannot pass the chosen model on.
+const OLD_ARGS = {
+  cursor: {
+    plugin: 'grok-build.json',
+    args: [['-p', '{prompt}'], ['-p', '--force', '--trust', '--workspace', '{workdir}', '{prompt}']],
+  },
+};
+
+function currentArgs(spec) {
+  const old = OLD_ARGS[spec.name];
+  if (!old?.args.some(a => JSON.stringify(a) === JSON.stringify(spec.args))) return null;
+  try {
+    const file = fileURLToPath(new URL(`../../plugins/${old.plugin}`, import.meta.url));
+    const args = JSON.parse(fs.readFileSync(file, 'utf8')).tools[spec.name].args;
+    return Array.isArray(args) ? args : null;
+  } catch { return null; }
+}
 
 const BUILTINS = [codex, gemini, copilot, opencode, aider, doubao, agy];
 
@@ -31,6 +50,7 @@ export async function loadAdapters({ customAdaptersDir = null, baseDir = process
             const spec = JSON.parse(fs.readFileSync(full, 'utf8'));
             const renamed = RENAMED[spec.name];
             if (renamed?.was.includes(String(spec.displayName ?? spec.name).toLowerCase())) spec.displayName = renamed.now;
+            spec.args = currentArgs(spec) ?? spec.args;
             const adapter = createDeclarativeAdapter(spec);
             map.set(adapter.name, adapter);
           } else if (file.endsWith('.mjs')) {

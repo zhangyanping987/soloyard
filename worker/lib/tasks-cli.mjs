@@ -5,10 +5,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ensureGitIdentity, explainGitError, gitExec, gitExecAsync, runWithNetworkFallbackAsync, sshEnv } from './git-engine.mjs';
-import { REVIEW_MODES } from './ai-review.mjs';
+import { plainNote, REVIEW_MODES } from './ai-review.mjs';
 import { optionTag } from './task-options.mjs';
 import { askedLevelMark, openQuestion } from './questions.mjs';
-import { isAcceptedNote, replaceAcceptedMark } from '../sources/markdown-plan.mjs';
+import { editSystemText, extractAssignee, extractWaits, isAcceptedNote, replaceAcceptedMark } from '../sources/markdown-plan.mjs';
 
 function escapePipe(text) {
   return String(text ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').trim();
@@ -258,7 +258,7 @@ async function editPlan({ remoteUrl, branch, env, edit, dryRun = false, file = '
       }
     }
   } catch (err) {
-    const friendly = new Error(explainGitError(err, { repo: remoteUrl.replace(/^https:\/\/github\.com\/|\.git$/g, ''), branch }));
+    const friendly = new Error(explainGitError(err, { repo: remoteUrl.replace(/^(?:https:\/\/github\.com\/|fleet:\/\/[^/]+\/)|\.git$/g, ''), branch, url: remoteUrl }));
     friendly.cause = err;
     if (err?.code === 'ALREADY_REVIEWED') friendly.code = err.code;
     throw friendly;
@@ -306,11 +306,100 @@ export function askPlanRow(planText, { id, question, options = [], role, pc, cli
 // Hands a task to another role: the first `由…做` and `节点:` in the note are the ones scheduling reads.
 export function reassignNote(note, { who, pc = '' }) {
   const to = `由 ${cleanCell(who).replace(/[，,；;。]/g, ' ').slice(0, 40)} 做`;
-  const named = /由[^，,；;。|]{1,40}?做/.test(note) ? note.replace(/由[^，,；;。|]{1,40}?做/, to) : [note, to].filter(Boolean).join('；');
-  return pc ? named.replace(/((?:节点|node)\s*[:：]\s*)[a-z0-9][a-z0-9._-]{0,30}/i, `$1${pc}`) : named;
+  // Only the first of each that counts; a report that says who did what is left as written.
+  const first = (text, re, next) => {
+    let done = false;
+    const out = editSystemText(text, part => (done || !re.test(part) ? part : (done = true, part.replace(re, next))));
+    return done ? out : null;
+  };
+  const named = first(note, /由[^，,；;。|]{1,40}?做/, to) ?? [note, to].filter(Boolean).join('；');
+  return pc ? first(named, /((?:节点|node)\s*[:：]\s*)[a-z0-9][a-z0-9._-]{0,30}/i, `$1${pc}`) ?? named : named;
 }
 
-export function reviewPlanRow(planText, { id, verdict, note = '', reviewer = '', assign = null, onlyWaiting = false, expectedNote = null, secondaryReviewer = null, now = Date.now() }) {
+// Nobody takes a task marked for doing with the person around. Sending it back from the page is the person calling for it.
+const comeWithoutUser = note => note.replaceAll('用户当面叫', '曾约当面做');
+
+// Drops one number out of “等 …”. The other waits and the words around them stay.
+export function removeWait(note, id) {
+  return String(note ?? '').replace(/等 ?(\d+(?:\s*[、,，和]\s*\d+)*)(?!\d| ?(?:小时|分钟|秒|天))( ?验收(?!标准)(?:通过)?)?/g, (all, list, accepted, at, text) => {
+    const numbers = list.split(/\s*[、,，和]\s*/);
+    const rest = numbers.filter(n => Number(n) !== Number(id));
+    if (rest.length === numbers.length) return all;
+    if (rest.length) return all.replace(list, rest.join('、'));
+    // Alone in its clause it goes with the clause; inside a sentence it is only struck out.
+    return /(?:^|[；;，,。]\s*)$/.test(text.slice(0, at)) && /^\s*(?:$|[；;，,。])/.test(text.slice(at + all.length)) ? '\0' : `不再等 #${Number(id)}`;
+  }).replace(/\s*[；;，,]\s*\0/g, '').replace(/\0\s*[；;，,。]?\s*/g, '');
+}
+
+const EDIT_WORDS = { drop: '不做了', restore: '放回待做', reassign: '换人', unwait: '不等了' };
+
+// What the person does to a task nobody is working on: drop it, bring it back, hand it to someone else, or stop it
+// waiting for a task that will never come. `seenNote`: what the page showed; a task that changed meanwhile is left alone.
+export function editPlanRow(planText, { id, action, note = '', by = '', assignee = '', targetPc = '', waitFor = null, seenNote = null, now = Date.now() }) {
+  if (!EDIT_WORDS[action]) throw new Error('action 只能是 drop、restore、reassign 或 unwait');
+  const who = cleanCell(by).replace(/[；;（）()：:]/g, ' ').slice(0, 60) || '用户';
+  const to = cleanCell(assignee).replace(/[，,；;。]/g, ' ').trim().slice(0, 40);
+  const pc = /^[a-z0-9][a-z0-9._-]{0,30}$/i.test(targetPc) ? targetPc : '';
+  if (action === 'reassign' && !to) throw new Error('要选好换给谁');
+  if (action === 'unwait' && !(Number.isInteger(Number(waitFor)) && Number(waitFor) > 0)) throw new Error('要写清楚不等哪个任务');
+  const stamp = beijing(now);
+  const eol = planText.includes('\r\n') ? '\r\n' : '\n';
+  let found = null;
+  const lines = planText.split(/\r?\n/).map(line => {
+    const cells = line.trim().split(/(?<!\\)\|/);
+    if (found || cells.length < 6 || cells[0] !== '' || Number(cells[1].trim()) !== Number(id)) return line;
+    const title = cells[2].trim();
+    const state = cells[4].trim();
+    const was = cells.slice(5).join('|').replace(/[| ]+$/, '').trim();
+    const todo = !['进行中', '已做', '阻塞', '放弃'].includes(state);
+    const last = mark => was.lastIndexOf(`${mark} 2`);
+    // The same press twice, or from a page that had not caught up.
+    const done = action === 'drop' ? state === '放弃'
+      : action === 'restore' ? todo && last('放回') > last('不做了')
+        : action === 'reassign' ? todo && extractAssignee(was) === to && last('换人') >= 0
+          : !extractWaits(was).includes(Number(waitFor));
+    const keep = (nextState, next) => {
+      found = { title, already: done, status: nextState, note: next };
+      return done ? line : `| ${Number(id)} | ${title} | ${cells[3].trim()} | ${nextState} | ${next} |`;
+    };
+    if (done) return keep(state, was);
+    if (seenNote !== null && seenNote !== undefined && was !== seenNote) throw new Error(`任务 #${id} 刚刚变了，看一下最新的情况再点`);
+    if (state === '进行中') throw new Error(`任务 #${id} 有 AI 正在做，先让它停下来`);
+    if (action === 'restore' ? state !== '放弃' : state === '放弃') throw new Error(action === 'restore' ? `任务 #${id} 没有放弃，不用放回` : `任务 #${id} 已经放弃了`);
+    if (state === '已做' && action !== 'drop') throw new Error(`任务 #${id} 已经做完了`);
+    if (state === '已做' && isAcceptedNote(was)) throw new Error(`任务 #${id} 已经验收通过了`);
+    const add = (text, record) => [text, record].filter(Boolean).join('；');
+    // Questions and hand-ups of the round before are history once the task is queued anew.
+    const past = text => replaceAcceptedMark(text, '曾通过验收').replace(/(?<!曾)(负责人拿不准|要用户定|提问|待复核 (?:lead|gm))(?= \d{4}-)/g, '曾$1');
+    if (action === 'drop') {
+      const why = plainNote(note, 300).replace(/[；;]/g, '，').replace(/\|/g, '／');
+      return keep('放弃', add(was, `不做了 ${stamp}（${who}）${why ? `：${why}` : ''}`));
+    }
+    if (action === 'restore') return keep('未做', add(past(was), `放回 ${stamp}（${who}）`));
+    if (action === 'unwait') return keep(state, editSystemText(was, part => removeWait(part, waitFor).replace(/[；;，,]\s*$/, '')));
+    const before = extractAssignee(was);
+    const open = state === '阻塞' && openQuestion(was);
+    const moved = reassignNote(open || state !== '阻塞' ? was : past(was), { who: to, pc });
+    return keep(open ? '阻塞' : '未做', add(moved, `换人 ${stamp}（${who}）：${before ? `由 ${cleanCell(before)} 换成 ${to}` : `指定给 ${to}`}`));
+  });
+  if (!found) throw new Error(`任务表里没有 #${id}`);
+  return { content: lines.join(eol), ...found };
+}
+
+export async function editPlanTask({ repo, url = null, branch = 'dev', sshKeyPath = null, id, action, ...rest }) {
+  return await withRepoLock(`${repo.trim().toLowerCase()}:${branch}`, async () => {
+    const out = await editPlan({
+      remoteUrl: url || repoToUrl(repo), branch, env: sshEnv(sshKeyPath),
+      edit: current => {
+        const { content, ...result } = editPlanRow(current, { id, action, ...rest });
+        return { content, message: `plan: ${action} task #${Number(id)} ${result.title.slice(0, 60)}`, result };
+      },
+    });
+    return { ok: true, repo, branch, id: Number(id), action, ...out };
+  });
+}
+
+export function reviewPlanRow(planText, { id, verdict, note = '', reviewer = '', assign = null, onlyWaiting = false, expectedNote = null, secondaryReviewer = null, startNow = false, now = Date.now() }) {
   const clean = cleanCell;
   const reason = clean(note).slice(0, 500);
   const passUp = verdict === 'secondary' && ['lead', 'gm'].includes(secondaryReviewer)
@@ -322,6 +411,7 @@ export function reviewPlanRow(planText, { id, verdict, note = '', reviewer = '',
   const eol = planText.includes('\r\n') ? '\r\n' : '\n';
   let title = null;
   let wasBlocked = false;
+  let already = null; // the same decision came in twice: a page that was still showing the old state
   const lines = planText.split(/\r?\n/).map(line => {
     const cells = line.trim().split(/(?<!\\)\|/);
     if (title !== null || cells.length < 6 || cells[0] !== '' || Number(cells[1].trim()) !== Number(id)) return line;
@@ -333,6 +423,18 @@ export function reviewPlanRow(planText, { id, verdict, note = '', reviewer = '',
     if (onlyWaiting && ((expectedNote != null && was !== expectedNote) || (!asked && (state !== '已做' || isAcceptedNote(old))))) {
       throw Object.assign(new Error(`任务 #${id} 已经有人处理过了，这次的结论不写`), { code: 'ALREADY_REVIEWED' });
     }
+    if (verdict === 'accept' && state === '已做' && isAcceptedNote(old)) throw new Error(`任务 #${id} 已经验收过了，不用再点`);
+    if (verdict === 'redo' && /^(待做|未做)$/.test(state)) {
+      const back = [...was.matchAll(/打回 \d{4}-\d\d-\d\d \d\d:\d\d/g)].pop();
+      const since = back && was.slice(back.index);
+      if (since && !/(开始|完成) \d{4}-/.test(since)) {
+        title = cells[2].trim();
+        already = !reason || since.includes(reason) ? 'same' : 'added';
+        const row = already === 'added' ? `${was}。补充：${reason.replace(/验收通过/g, '通过验收')}` : was;
+        return `| ${Number(id)} | ${title} | ${cells[3].trim()} | ${state} | ${startNow ? comeWithoutUser(row) : row} |`;
+      }
+    }
+    if (verdict === 'redo' && state === '进行中') throw new Error(`任务 #${id} 已经有 AI 在做了，等它交回来再打回`);
     if (verdict === 'answer' && !asked) throw new Error(`任务 #${id} 没有等着回答的提问（当前：${state}）`);
     if (verdict === 'answer' && !reason) throw new Error('要写清楚答案');
     if (verdict !== 'redo' && !asked && (state !== '已做' || isAcceptedNote(old))) throw new Error(`任务 #${id} 不在待验收状态（当前：${state}）`);
@@ -348,24 +450,24 @@ export function reviewPlanRow(planText, { id, verdict, note = '', reviewer = '',
     const next = mark ?? (verdict === 'accept'
       ? `${old}；验收通过 ${stamp}${who ? `（${who}）` : ''}${reason ? `：${reason}` : ''}`
       : `${replaceAcceptedMark(old, '曾通过验收').replace(/(?<!曾)(负责人拿不准|要用户定|提问|待复核 (?:lead|gm))(?= \d{4}-)/g, '曾$1')}；${verdict === 'answer' ? '回答' : '打回'} ${stamp}${who ? `（${who}）` : ''}：${(reason || '卡住的原因已处理，再做一次').replace(/验收通过/g, '通过验收')}`);
-    return `| ${Number(id)} | ${title} | ${cells[3].trim()} | ${again ? '未做' : asked ? '阻塞' : '已做'} | ${next.replace(/^；/, '')} |`;
+    return `| ${Number(id)} | ${title} | ${cells[3].trim()} | ${again ? '未做' : asked ? '阻塞' : '已做'} | ${(startNow && again ? comeWithoutUser(next) : next).replace(/^；/, '')} |`;
   });
   if (title === null) throw new Error(`任务表里没有 #${id}`);
-  return { content: lines.join(eol), title, wasBlocked };
+  return { content: lines.join(eol), title, wasBlocked, already };
 }
 
-export async function reviewPlanTask({ repo, url = null, branch = 'dev', id, verdict, note = '', reviewer = '', assign = null, onlyWaiting = false, expectedNote = null, secondaryReviewer = null, sshKeyPath = null } = {}) {
+export async function reviewPlanTask({ repo, url = null, branch = 'dev', id, verdict, note = '', reviewer = '', assign = null, onlyWaiting = false, expectedNote = null, secondaryReviewer = null, startNow = false, sshKeyPath = null } = {}) {
   const remoteUrl = url || repoToUrl(repo);
   return await withRepoLock(`${repo.trim().toLowerCase()}:${branch}`, async () => {
     const out = await editPlan({
       remoteUrl, branch, env: sshEnv(sshKeyPath),
       edit: current => {
-        const { content, title, wasBlocked } = reviewPlanRow(current, { id, verdict, note, reviewer, assign, onlyWaiting, expectedNote, secondaryReviewer });
+        const { content, title, wasBlocked, already } = reviewPlanRow(current, { id, verdict, note, reviewer, assign, onlyWaiting, expectedNote, secondaryReviewer, startNow });
         const label = { accept: 'accept', redo: 'send back', answer: 'answer the question on', escalate: 'ask the manager about', user: 'ask the user about', secondary: 'request secondary review of' }[verdict];
-        return { content, message: `plan: ${label} task #${Number(id)} ${title.slice(0, 60)}`, result: { title, wasBlocked } };
+        return { content, message: `plan: ${label} task #${Number(id)} ${title.slice(0, 60)}`, result: { title, wasBlocked, already } };
       },
     });
-    return { ok: true, repo, branch, id: Number(id), verdict, title: out.title, ...(out.wasBlocked ? { wasBlocked: true } : {}) };
+    return { ok: true, repo, branch, id: Number(id), verdict, title: out.title, ...(out.already ? { already: out.already } : {}), ...(out.wasBlocked ? { wasBlocked: true } : {}) };
   });
 }
 

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { refreshInstalledSkills } from './agent-setup.mjs';
 import { explainGitError, gitExec, gitExecAsync, runWithNetworkFallbackAsync } from './git-engine.mjs';
-import { findBinary } from './platform.mjs';
+import { findBinary, removeTempDir } from './platform.mjs';
 
 const AUTH_ERR_RE = /could not read Username|Authentication failed|terminal prompts disabled|invalid username or password|\b401\b|\b403\b/i;
 
@@ -156,7 +156,7 @@ export async function applyUpgrade(repoRoot, { cfgPath = null, dryRun = false } 
     await execFileAsync(process.execPath, docArgs);
   } finally {
     try { await execFileAsync('git', ['-C', repoRoot, 'worktree', 'remove', '--force', tmpDir]); } catch { /* ignore */ }
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    removeTempDir(tmpDir);
   }
 
   if (dryRun) {

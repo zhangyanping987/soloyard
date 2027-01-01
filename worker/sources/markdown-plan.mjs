@@ -30,22 +30,50 @@ export function matchesRole(text, names) {
   });
 }
 
+// Where the record starts. Before it stands what was asked for; after it stand reports and reasons in plain words.
+const RECORD_RE = /(?:^|[；;。，,|]\s*)(?:执行[：:]|阻塞[：:]|(?:曾)?(?:开始|完成|打回|回答|提问|自动续做|不做了|放回|换人|验收通过|通过验收|负责人拿不准|要用户定|待复核(?: (?:lead|gm))?) ?\d{4}-\d)/;
+// In the record only a clause that is nothing but an order counts: “界面那三处要等 174 接上才算完” orders nothing.
+const TAG_LIST = '[A-Za-z0-9][A-Za-z0-9._:=-]*(?:\\s*[,，、]\\s*[A-Za-z0-9][A-Za-z0-9._:=-]*)*';
+const ORDER_RE = new RegExp(`(?<=^|[；;。，,|]\\s*)(?:${[
+  '等 ?\\d+(?:\\s*[、,，和]\\s*\\d+)*(?: ?验收(?:通过)?)?',
+  '(?:改|换|现)?由(?!于)[^，,；;。|]{1,14}?做', '并行[A-Z]', `(?:节点|node|需|needs|占|slots)\\s*[:：]\\s*${TAG_LIST}`, '用户当面叫',
+].join('|')})(?=\\s*(?:$|[；;。，,|]))`, 'g');
+
+const recordAt = note => { const m = RECORD_RE.exec(note); return m ? m.index : note.length; };
+
+// Only the words that are meant for the system. Every field of a task is read from this.
+export function systemText(note) {
+  const text = String(note ?? '');
+  const at = recordAt(text);
+  if (at === text.length) return text;
+  return [text.slice(0, at), ...(text.slice(at).match(ORDER_RE) ?? [])].filter(Boolean).join('；');
+}
+
+// Changes only what counts: the request, and the orders in the record. Reports stay as they were written.
+export function editSystemText(note, change) {
+  const text = String(note ?? '');
+  const at = recordAt(text);
+  const head = change(text.slice(0, at));
+  const tail = text.slice(at).replace(ORDER_RE, order => change(order) || '\0').replace(/\s*[；;，,。]\s*\0/g, '').replace(/\0/g, '');
+  return (head ? head + tail : tail.replace(/^[；;，,。]\s*/, ''));
+}
+
 export function extractAssignee(note) {
-  return note.match(/由([^，,；;。|]{1,40}?)做/)?.[1]?.trim() ?? null;
+  return systemText(note).match(/由([^，,；;。|]{1,40}?)做/)?.[1]?.trim() ?? null;
 }
 
 export function extractParallelGroup(note) {
-  return note.match(/并行([A-Z])/)?.[1] ?? null;
+  return systemText(note).match(/并行([A-Z])/)?.[1] ?? null;
 }
 
 export function extractWaits(note) {
-  return [...note.matchAll(/等 ?(\d+(?:\s*[、,，和]\s*\d+)*)(?!\d| ?(?:小时|分钟|秒|天))/g)]
+  return [...systemText(note).matchAll(/等 ?(\d+(?:\s*[、,，和]\s*\d+)*)(?!\d| ?(?:小时|分钟|秒|天))/g)]
     .flatMap(w => w[1].match(/\d+/g).map(Number));
 }
 
 // `等 1、2 验收` (or `验收通过`): finished is not enough, those tasks must have been accepted.
 export function extractAcceptedWaits(note) {
-  return [...note.matchAll(/等 ?(\d+(?:\s*[、,，和]\s*\d+)*) ?验收(?!标准)/g)]
+  return [...systemText(note).matchAll(/等 ?(\d+(?:\s*[、,，和]\s*\d+)*) ?验收(?!标准)/g)]
     .flatMap(w => w[1].match(/\d+/g).map(Number));
 }
 
@@ -71,7 +99,7 @@ const TAG_CLAUSE_RE = (prefix) => new RegExp(
 export function extractNeeds(note) {
   const out = [];
   const seen = new Set();
-  for (const m of String(note ?? '').matchAll(TAG_CLAUSE_RE('(?:需|needs)'))) {
+  for (const m of systemText(note).matchAll(TAG_CLAUSE_RE('(?:需|needs)'))) {
     for (const raw of m[1].split(/[,，、\s]+/)) {
       const tag = raw.trim().toLowerCase();
       if (!tag || seen.has(tag)) continue;
@@ -84,7 +112,7 @@ export function extractNeeds(note) {
 
 export function extractSlots(note) {
   const slots = {};
-  for (const m of String(note ?? '').matchAll(TAG_CLAUSE_RE('(?:占|slots)'))) {
+  for (const m of systemText(note).matchAll(TAG_CLAUSE_RE('(?:占|slots)'))) {
     for (const raw of m[1].split(/[,，、\s]+/)) {
       const token = raw.trim().toLowerCase();
       if (!token) continue;
@@ -100,7 +128,7 @@ export function extractSlots(note) {
 const CODE = new Set([...builtinModules, 'test', 'sqlite', 'sea']);
 
 export function extractTargetPc(note) {
-  const text = String(note ?? '');
+  const text = systemText(note);
   const m = text.match(/节点\s*[:：]\s*([a-z0-9][a-z0-9._-]{0,30})/i)
     // `node:test` or `node:fs` in the middle of a sentence is code, not a computer.
     ?? text.match(/(?:^|[；;，,。、|])\s*node\s*[:：]\s*([a-z0-9][a-z0-9._-]{0,30})/i);
@@ -185,7 +213,7 @@ export function parseMarkdownPlan(text, { activeClaims = [], repo = '', now = Da
       needs: extractNeeds(parsedOpts.note),
       slots: extractSlots(parsedOpts.note),
       targetPc: extractTargetPc(parsedOpts.note),
-      inPerson: parsedOpts.note.includes('用户当面叫'),
+      inPerson: systemText(parsedOpts.note).includes('用户当面叫'),
       startedAt: startedAtMs ? new Date(startedAtMs).toISOString() : null,
       finishedAt: finishedAtMs ? new Date(finishedAtMs).toISOString() : null,
       claim,
@@ -198,6 +226,7 @@ export function parseMarkdownPlan(text, { activeClaims = [], repo = '', now = Da
   for (const t of tasks) {
     for (const id of t.waits) if (stepIds.has(id) && !t.waitsAccepted.includes(id)) t.waitsAccepted.push(id);
   }
+  markWaitLoops(tasks);
   if (tasks.some(t => t.reviewStage === 'batch_wait')) {
     // A batch ends when no independent work can proceed. A downstream task
     // awaiting acceptance (including a final report) must not hold up its own gate.
@@ -215,6 +244,31 @@ export function parseMarkdownPlan(text, { activeClaims = [], repo = '', now = Da
     }
   }
   return { ok: true, paused, tasks };
+}
+
+// Todo tasks that wait for each other (or themselves) never start. Each one in a ring gets the ring,
+// written from its lowest number: [174, 181] reads “174 waits for 181, which waits for 174”.
+function markWaitLoops(tasks) {
+  const todo = new Map(tasks.filter(t => t.status === 'todo').map(t => [t.id, t]));
+  const ringFrom = start => {
+    const seen = new Set();
+    const walk = (id, path) => {
+      for (const next of todo.get(id).waits) {
+        if (next === start) return path;
+        if (!todo.has(next) || next < start || seen.has(next)) continue;
+        seen.add(next);
+        const found = walk(next, [...path, next]);
+        if (found) return found;
+      }
+      return null;
+    };
+    return walk(start, [start]);
+  };
+  for (const id of [...todo.keys()].sort((a, b) => a - b)) {
+    if (todo.get(id).waitLoop) continue;
+    const ring = ringFrom(id);
+    for (const member of ring ?? []) todo.get(member).waitLoop ??= ring;
+  }
 }
 
 function scheduleState(tasks) {

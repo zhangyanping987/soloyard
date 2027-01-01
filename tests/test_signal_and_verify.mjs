@@ -120,7 +120,7 @@ test('a failed re-run blocks the task, and the default policy asks for the re-ru
   const env = { task: 3, epoch: 1, status: 'done', role: 'dev-1', pc: 'a', cli: 'x', runId: 'r', summary: '写好了', startedAt: '2026-01-01T00:00:00Z', finishedAt: '2026-01-01T00:01:00Z' };
   const failed = applyVerifyResult(env, { result: 'failure' });
   assert.equal(failed.status, 'blocked');
-  assert.match(updatePlanRow('| 3 | T | 计划 | 待做 | n |', failed).text, /\| 阻塞 \|.*GitHub 重跑测试没通过/);
+  assert.match(updatePlanRow('| 3 | T | 计划 | 待做 | n |', failed).text, /\| 未做 \|.*自动续做.*GitHub 重跑测试没通过/);
   assert.match(renderPrProofOfWork(failed), /GitHub 重跑测试\*\*：没通过/);
   assert.equal(applyVerifyResult(env, { result: 'success', tests: 'passed' }).status, 'done');
   assert.equal(applyVerifyResult(env, { result: 'success', tests: 'skipped' }).ciTests, 'skipped');

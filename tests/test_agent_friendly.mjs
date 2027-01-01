@@ -210,7 +210,7 @@ test('soloyard mcp speaks stdio JSON-RPC 2.0 end-to-end against Control UI API',
     assert.equal(init.result.serverInfo.name, 'agent-fleet');
 
     const list = await rpc(2, 'tools/list');
-    assert.equal(list.result.tools.length, signinInstalled ? 21 : 19);
+    assert.equal(list.result.tools.length, signinInstalled ? 22 : 20);
     assert.ok(list.result.tools.some(t => t.name === 'fleet_task_add'));
     assert.ok(list.result.tools.some(t => t.name === 'fleet_intervene'));
     assert.ok(list.result.tools.some(t => t.name === 'fleet_sync_projects'));

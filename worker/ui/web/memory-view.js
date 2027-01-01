@@ -51,7 +51,7 @@ window.FleetMemory = (() => {
 
     function render(keep = false) {
       const typed = keep ? { text: box.querySelector('[data-mem-text]')?.value, scope: box.querySelector('[data-mem-scope]')?.value } : {};
-      if (!mem) { box.innerHTML = error ? `<div class="hint" style="color:var(--bad);">没读到：${esc(error)}</div><div class="review-actions"><button type="button" class="sm" data-mem-again>再试一次</button></div>` : '<div class="hint">正在从 GitHub 读取...</div>'; const b = box.querySelector('[data-mem-again]'); if (b) b.onclick = () => { error = ''; render(); load(); }; return; }
+      if (!mem) { box.innerHTML = error ? `<div class="hint" style="color:var(--bad);">没读到：${esc(error)}</div><div class="review-actions"><button type="button" class="sm" data-mem-again>再试一次</button></div>` : '<div class="hint">正在读取...</div>'; const b = box.querySelector('[data-mem-again]'); if (b) b.onclick = () => { error = ''; render(); load(); }; return; }
       const of = s => mem.records.filter(r => r.status === s).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
       const [waiting, active, old] = ['candidate', 'active', 'archived'].map(of);
       box.innerHTML = (error ? `<div class="hint" style="color:var(--bad);">${esc(error)}</div>` : '') +

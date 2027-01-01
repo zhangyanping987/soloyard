@@ -37,9 +37,29 @@ export function waitsForUser(task, roles = []) {
   return 'blocked';
 }
 
+const unfinished = (task, tasks, ids) => ids.filter(id => {
+  const dep = tasks.find(t => t.repo === task.repo && t.id === id);
+  return dep && !(task.waitsAccepted?.includes(id) ? ['done'] : ['done', 'review']).includes(dep.status);
+});
+
+// The unfinished tasks a “wait” was about, noted when it was given.
+export const waitingOn = (result, task, tasks) => (result?.action === 'wait'
+  ? unfinished(task, tasks, [...new Set([...(task.waits ?? []), ...[...String(result.cause).matchAll(/#(\d+)/g)].map(m => Number(m[1]))])].filter(id => id !== task.id))
+  : []);
+
+// “Wait” outlives its reason: the task's own note does not change when the other one finishes.
+export function waitIsOver(rec, task, tasks) {
+  if (rec?.result?.action !== 'wait') return false;
+  if (rec.waitingOn) return rec.waitingOn.length > 0 && !unfinished(task, tasks, rec.waitingOn).length;
+  // Saved before the numbers were noted.
+  return /^在等 #/.test(rec.result.cause ?? '') && !knownAdvice(task, tasks);
+}
+
 // Some waiting needs no AI to explain.
 export function knownAdvice(task, tasks) {
   if (task.inPerson) return { action: 'wait', cause: '写明了要你在场一起看，等你有空时再说', sure: true };
+  // Work that already ran is stuck for a reason of its own.
+  if (/执行[：:]|(?:开始|完成) \d{4}-/.test(task.note ?? '')) return null;
   const open = (task.waits ?? []).filter(id => {
     const dep = tasks.find(t => t.repo === task.repo && t.id === id);
     return dep && !(task.waitsAccepted?.includes(id) ? ['done'] : ['done', 'review']).includes(dep.status);

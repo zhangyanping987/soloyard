@@ -14,7 +14,7 @@ Made for one-person companies, side projects and independent makers, no coding n
 ### First time, four steps
 
 1. **Install** with [one command](#30-second-quick-start). The setup wizard opens by itself.
-2. **Sign in** to GitHub (a free account will do, your project lives there) and to at least one AI tool you have.
+2. **Sign in** to GitHub (a free account will do, your project lives there; or skip it and keep projects on your own computer) and to at least one AI tool you have.
 3. **Pick a team** for a project, or create a new project right there. "One-person company" gives you a lead, a developer, content, art and research; roles, AIs and the project itself are set up for you.
 4. **Say the goal**: click "New Task", write one sentence, let the AI split it, look it over, send it. From then on, watch "Needs you" at the top of the board.
 
@@ -47,6 +47,7 @@ Running multiple AI coding CLIs across heterogeneous machines (desktops, laptops
 - **Stats-Backed CLI Scoring & Reusable Skills**: Automatically tracks CLI completion rates and quality metrics to inform scheduling, and ships pure-data reusable Skills.
 - **Goals, Teams & Ready Projects**: `POST /api/goal` splits a goal into reviewed task drafts; team templates staff roles from the tools installed (`teamTemplates` keeps your own); one click adds the working branch, `plan.md` and the merge workflow.
 - **Pick a Setup**: one computer (free), several on the same network (free, the main computer notifies them directly), several in different places (needs a small cloud server), or a main computer that is often off (cloud server plus GitHub Actions). Or mix your own.
+- **GitHub Is Optional**: keep a new project on your own computer without any account, or move an existing one there and back with one button. Other computers fetch it over the local network or through an encrypted tunnel the cloud server cannot read. That computer must stay on; projects that came from GitHub are backed up there every hour. AI that runs in the cloud (Grok Bot) cannot read such projects. `soloyard clone <project>` gives you a working copy.
 - **Merge Where You Like**: the main computer tests and merges finished work (free, the default for new projects), or GitHub Actions does, which works while your computers are off but uses up free minutes on private projects.
 - **Models & Thinking Levels**: Models, versions and plans are read from each tool daily at no quota cost and picked per tool, role or task.
 - **Review by Line**: See a task's diff in the console, comment on lines, send it back in one go. A project can name a `setupCommand` that runs before work starts.

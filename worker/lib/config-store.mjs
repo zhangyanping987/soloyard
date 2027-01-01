@@ -1,5 +1,6 @@
 // Pure configuration parsing, validation, sanitization, and mutation helpers
 // shared by FleetRunner, Control UI, and tests.
+import { parseStoreUrl } from './code-link.mjs';
 import crypto from 'node:crypto';
 import { listTeamTemplates } from './team-templates.mjs';
 import { normalizeEffort, normalizeModelId, normalizeModelProfile } from './model-policy.mjs';
@@ -10,7 +11,7 @@ import { sanitizeSigninConfig } from './signin.mjs';
 
 export function normalizeRepoSlug(input) {
   let raw = String(input ?? '').trim();
-  if (!raw) throw new Error('先选一个项目，或者粘贴它的 GitHub 网址');
+  if (!raw) throw new Error('先选一个项目，或者填“账号名/项目名”');
   raw = raw
     .replace(/^git@github\.com:/i, '')
     .replace(/^ssh:\/\/git@github\.com\//i, '')
@@ -18,7 +19,7 @@ export function normalizeRepoSlug(input) {
     .replace(/\/+$/, '')
     .replace(/\.git$/i, '');
   if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(raw)) {
-    throw new Error('项目写得不对：粘贴 GitHub 上的项目网址，或者写“账号名/项目名”');
+    throw new Error('项目写得不对：写“账号名/项目名”；GitHub 上的项目也可以直接粘贴网址');
   }
   return raw;
 }
@@ -238,6 +239,9 @@ function sanitizeReviewPolicy(policy = {}, { strict = false } = {}) {
       out.onFailure = f;
     }
   }
+  if (policy.fallbackOnCooldown !== undefined) {
+    out.fallbackOnCooldown = Boolean(policy.fallbackOnCooldown);
+  }
   return out;
 }
 
@@ -306,6 +310,11 @@ function sanitizeAutoRouting(policy = {}, { strict = false } = {}) {
   };
 }
 
+function storeLabel(config, url) {
+  const s = (config?.stores ?? []).find(x => x.id === parseStoreUrl(url).id);
+  return { name: s?.mine ? config.pc : s?.name ?? '', ...(s?.mine ? { mine: true } : {}) };
+}
+
 export function sanitizeWorkerConfig(config, configPath = null) {
   const tr = config?.trigger ?? { mode: 'direct' };
   const rawNodeRole = String(config?.nodeRole ?? 'auto').trim().toLowerCase();
@@ -335,6 +344,7 @@ export function sanitizeWorkerConfig(config, configPath = null) {
       ...(p.modelDefaults ? { modelDefaults: toolMap(p.modelDefaults, normalizeModelId) } : {}),
       ...(Array.isArray(p.setupCommand) && p.setupCommand.length ? { setupCommand: p.setupCommand } : {}),
       ...(p.ownMerging === true ? { ownMerging: true } : {}),
+      ...(parseStoreUrl(p.url) ? { url: p.url, store: storeLabel(config, p.url) } : {}),
       ...(p.reviewPolicy && typeof p.reviewPolicy === 'object' ? { reviewPolicy: sanitizeReviewPolicy(p.reviewPolicy) } : {}),
       roles: (p.roles ?? []).map(r => ({
         id: r.id,
@@ -569,6 +579,12 @@ export function applyProjectUpsert(config, input = {}) {
     .filter(Boolean);
 
   const project = { ...prev, repo, branch, taskSource, roles };
+  // Only an address on a computer that this one knows; anything else keeps coming from GitHub.
+  const at = parseStoreUrl(input.url);
+  if (at && at.repo === repo && !prev.repo) {
+    if (!(config.stores ?? []).some(s => s.id === at.id)) throw new Error('这个项目存在别的电脑上，这台还没连上它。到主电脑上点“同步到全部电脑”');
+    project.url = input.url;
+  }
   if (input.modelDefaults !== undefined) {
     const models = toolMap(input.modelDefaults, normalizeModelId, { strict: true });
     if (Object.keys(models).length) project.modelDefaults = models;

@@ -13,11 +13,12 @@ import { formatRecommended, installAppCli } from '../worker/lib/desktop-apps.mjs
 import { parseJoinCommand } from '../worker/lib/config-store.mjs';
 import { formatDoctorReport, runDoctor } from '../worker/lib/doctor.mjs';
 import { reloadPlugins } from '../worker/lib/plugins.mjs';
-import { checkRepoReachable, releaseClaim } from '../worker/lib/git-engine.mjs';
+import { parseStoreUrl, storeGitEnv, useStores } from '../worker/lib/code-link.mjs';
+import { checkRepoReachable, explainGitError, gitExec, gitExecAsync, releaseClaim, runWithNetworkFallbackAsync, sshEnv } from '../worker/lib/git-engine.mjs';
 import { expectedWorkspaceNames, runMaintenance } from '../worker/lib/maintenance.mjs';
 import { langOf, speakEnglish, systemLocale, toEnglish } from '../worker/lib/lang.mjs';
 import { migrateFromPollDir } from '../worker/lib/migrate.mjs';
-import { detectHardware, ensureLocalBinOnPath, installAutoStart, recommendSlotsForHardware, RESTART_ENV, scheduleServiceRestart, uninstallAutoStart } from '../worker/lib/platform.mjs';
+import { detectHardware, detectWindowsBestDataDir, ensureLocalBinOnPath, installAutoStart, recommendSlotsForHardware, RESTART_ENV, scheduleServiceRestart, uninstallAutoStart } from '../worker/lib/platform.mjs';
 import { detectTestCommand, setupRepo } from '../worker/lib/setup-repo.mjs';
 import { SCHEMA_VERSION, readJsonSafe, writeJsonAtomic } from '../worker/lib/state.mjs';
 import { dispatchPlanTask } from '../worker/lib/tasks-cli.mjs';
@@ -53,6 +54,7 @@ function loadConfig(cfgPath) {
   if (!cfg) {
     throw new Error(`找不到配置文件 ${cfgPath}。先运行：soloyard init`);
   }
+  useStores(cfg.stores, cfg.ui?.port ?? 4310);
   return cfg;
 }
 
@@ -60,13 +62,14 @@ function genToken(bytes = 24) {
   return crypto.randomBytes(bytes).toString('base64url');
 }
 
-async function createDefaultConfig({ repo = '', chosenCli = null } = {}) {
+async function createDefaultConfig({ repo = '', chosenCli = null, dataDir = '' } = {}) {
   const hw = detectHardware();
   const report = await runDoctor({});
   const installed = report.clis.filter(c => c.installed);
   const pc = os.hostname().split('-')[0].toLowerCase().replace(/[^a-z0-9-]/g, '-') || 'node-1';
   const cli = chosenCli || installed[0]?.name || 'claude';
   const capabilities = Array.isArray(report.capabilities) && report.capabilities.length ? report.capabilities : ['code'];
+  const bestDataDir = String(dataDir || getFlag('--data-dir', process.env.AGENT_FLEET_DATA_DIR || '') || detectWindowsBestDataDir()).trim();
 
   return {
     report,
@@ -74,6 +77,7 @@ async function createDefaultConfig({ repo = '', chosenCli = null } = {}) {
     config: {
       schemaVersion: SCHEMA_VERSION,
       pc,
+      ...(bestDataDir ? { dataDir: bestDataDir } : {}),
       trigger: { mode: 'direct', pollIntervalMs: 60_000 },
       ui: { enabled: true, host: '127.0.0.1', port: 4310, locale: systemLocale() },
       capabilities,
@@ -623,6 +627,30 @@ async function cmdUpgrade() {
 }
 
 // Works on the running console, so this computer and the ones paired with it are all reachable.
+// A working copy of a project, wherever it is kept. Plain git works in it afterwards.
+async function cmdClone() {
+  const [, want, folder] = args;
+  if (!want) throw new Error('用法：soloyard clone <项目> [文件夹]');
+  const cfg = loadConfig(defaultConfigPath());
+  const found = (cfg.projects ?? []).filter(p => [p.repo, p.displayName, p.repo.split('/').pop()].includes(want));
+  if (found.length !== 1) throw new Error(`${found.length ? '有几个项目都叫' : '这台电脑没接过项目'} ${want}，可选：${(cfg.projects ?? []).map(p => p.repo).join('、')}`);
+  const { repo, branch = 'dev', url = `https://github.com/${repo}.git`, sshKeyPath } = found[0];
+  const dir = path.resolve(folder ?? repo.split('/').pop());
+  try {
+    await runWithNetworkFallbackAsync(extra => gitExecAsync(process.cwd(), ['clone', '-q', '-b', branch, url, dir], { env: { ...sshEnv(sshKeyPath), ...extra }, timeoutMs: 30 * 60_000 }), url);
+  } catch (err) { throw new Error(explainGitError(err, { repo, branch }), { cause: err }); }
+  const at = parseStoreUrl(url);
+  if (at) {
+    const env = storeGitEnv();
+    fs.chmodSync(path.join(dir, '.git', 'config'), 0o600);
+    for (let i = 0; i < Number(env.GIT_CONFIG_COUNT); i += 1) {
+      const key = env[`GIT_CONFIG_KEY_${i}`];
+      if (!key.endsWith('.extraHeader') || key.includes(`/git/${at.id}/`)) gitExec(dir, ['config', '--local', key, env[`GIT_CONFIG_VALUE_${i}`]]);
+    }
+  }
+  console.log(`取好了：${dir}（${branch} 分支）`);
+}
+
 async function cmdProjects() {
   const sub = args[1] ?? '';
   const baseUrl = getFlag('--url', process.env.AGENT_FLEET_URL || 'http://127.0.0.1:4310').replace(/\/+$/, '');
@@ -990,6 +1018,7 @@ function printHelp() {
   soloyard claim release <owner/repo> <任务号>   任务卡住时放开，让别的电脑重新接
 
 换电脑、备份
+  soloyard clone <项目> [文件夹]     取一份代码到这台电脑，存在哪都行
   soloyard projects export [--repo R] [--out 文件]    把项目设置存成文件（没有密码和密钥）
   soloyard projects import <文件> [--overwrite]      从文件导入
   soloyard projects move --repo R [--from 电脑] --to 电脑 [--keep-watching]   交给另一台电脑做
@@ -1044,6 +1073,7 @@ try {
     case 'claim': await cmdClaim(); break;
     case 'logs': await cmdLogs(); break;
     case 'projects': await cmdProjects(); break;
+    case 'clone': await cmdClone(); break;
     case 'gc': await cmdGc(); break;
     case 'upgrade': await cmdUpgrade(); break;
     case 'version':

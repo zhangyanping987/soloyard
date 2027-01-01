@@ -3,16 +3,65 @@
 import { countTasks } from '../lib/scheduler.mjs';
 import { deriveRelayBaseUrl, normalizeRepoSlug, parsePeerPairingCode, resolveEffectiveNodeRole } from '../lib/config-store.mjs';
 import { listLocalNetworkUrls } from '../lib/platform.mjs';
-import { decryptTunnelPayload, encryptTunnelPayload } from '../lib/tunnel-crypto.mjs';
+import { relayRpc } from '../lib/relay-rpc.mjs';
+import { shareStore } from './store-routes.mjs';
+
+const repoIn = raw => { try { return String(JSON.parse(Buffer.from(raw).toString('utf8')).repo ?? '').trim(); } catch { return ''; } };
 import { getRepoVersion } from '../lib/upgrade.mjs';
 
 export const TASK_PRIORITY = { running: 5, blocked: 4, review: 3, todo: 2, done: 1 };
 
 const PEER_TTL_MS = 10_000;
+const CHANGED_WAIT_MS = 4_000;
 const PEER_TIMEOUT_MS = 12_000;
 const STALE_GRACE_MS = 90_000;
 const COLD_WAIT_BUDGET_MS = 1_200;
 const MAX_BACKOFF_MS = 30_000;
+
+// Every computer reads the same task list, only not at the same moment. The newest reading counts, whatever it says;
+// taking the “furthest” status instead kept finished tasks on “working on it” until the last computer had looked again.
+// Only what a computer is doing right now, it knows better than any list.
+export function mergeFleetTasks(nodes) {
+  const byTask = new Map();
+  for (const n of nodes) {
+    for (const t of n.tasks ?? []) {
+      const key = `${t.repo}:${t.id}`;
+      if (!byTask.has(key)) byTask.set(key, []);
+      byTask.get(key).push({ n, t });
+    }
+  }
+  const prio = t => (TASK_PRIORITY[t.status] ?? 0) + (t.claim ? 0.5 : 0);
+  return [...byTask.values()].map(all => {
+    let pick = all.reduce((a, b) => {
+      const newer = (b.t.planAt ?? 0) - (a.t.planAt ?? 0) || (b.t.readAt ?? 0) - (a.t.readAt ?? 0) || prio(b.t) - prio(a.t);
+      return newer > 0 ? b : a;
+    });
+    if (['todo', 'running'].includes(pick.t.status)) {
+      const own = all.find(({ n, t }) => n.online && t.status === 'running'
+        && (n.status?.activeRuns?.some(r => r.repo === t.repo && r.task === t.id)
+          // handed in, waiting to be merged or sent: until a later reading shows the claim is gone
+          || (t.phase && t.claim?.pc === (n.status?.pc ?? n.name) && (pick.t.claim || (t.readAt ?? 0) >= (pick.t.readAt ?? 0)))));
+      if (own) pick = own;
+    }
+    // Only some computers may have looked it up yet.
+    const dispatchedAt = pick.t.dispatchedAt ?? all.find(x => x.t.dispatchedAt)?.t.dispatchedAt;
+    // Why it could not start stays said, also when another copy of the task was picked.
+    const held = pick.t.status === 'todo' ? all.find(x => x.n.online && x.t.held) : null;
+    return { ...pick.t, ...(dispatchedAt ? { dispatchedAt } : {}), ...(held ? { held: { ...held.t.held, node: held.n.id } } : {}), sourceNode: pick.n.id, sourceNodeName: pick.n.name };
+  });
+}
+
+// Another computer has already seen a newer list: read it here too, without waiting for a notice.
+function catchUp(runner, nodes) {
+  const newest = (tasks, repo) => Math.max(0, ...(tasks ?? []).filter(t => t.repo === repo).map(t => t.planAt ?? 0));
+  const asked = runner._caughtUp ??= new Map();
+  for (const { repo } of runner.config?.projects ?? []) {
+    const theirs = Math.max(0, ...nodes.filter(n => !n.isLocal).map(n => newest(n.tasks, repo)));
+    if (theirs <= newest(nodes.find(n => n.isLocal)?.tasks, repo) || asked.get(repo) === theirs) continue;
+    asked.set(repo, theirs);
+    runner.evaluateRepo?.(repo)?.catch?.(() => {});
+  }
+}
 
 export function classifyPeerError(message) {
   const msg = String(message ?? '');
@@ -23,13 +72,14 @@ export function classifyPeerError(message) {
 }
 
 const peerCaches = new WeakMap();
-const fallbackCache = { entries: new Map(), inflight: new Map() };
+const newBucket = () => ({ entries: new Map(), inflight: new Map(), changed: new Map(), rereadAt: new Map(), due: new Set(), tasksSig: null });
+const fallbackCache = newBucket();
 
 function getPeerCacheBucket(runner) {
   if (!runner || typeof runner !== 'object') return fallbackCache;
   let bucket = peerCaches.get(runner);
   if (!bucket) {
-    bucket = { entries: new Map(), inflight: new Map() };
+    bucket = newBucket();
     peerCaches.set(runner, bucket);
   }
   return bucket;
@@ -40,10 +90,55 @@ export function invalidatePeerCache(runner, peerId = null) {
   if (peerId) {
     bucket.entries.delete(peerId);
     bucket.inflight.delete(peerId);
+    bucket.changed.delete(peerId);
   } else {
     bucket.entries.clear();
     bucket.inflight.clear();
+    bucket.changed.clear();
   }
+}
+
+// Something was just changed on that computer: read it again. A reading already under way may be from
+// before the change, so it has to finish first.
+function rereadAfterChange(runner, peer, broadcast) {
+  const bucket = getPeerCacheBucket(runner);
+  const again = Promise.resolve(bucket.inflight.get(peer.id))
+    .catch(() => {})
+    .then(() => refreshPeerCached(runner, peer, broadcast))
+    .catch(() => null)
+    .finally(() => { if (bucket.changed.get(peer.id) === again) bucket.changed.delete(peer.id); });
+  bucket.changed.set(peer.id, again);
+}
+
+// This computer heard that a task started, ended or changed hands: the others are read again now for whoever
+// is looking, not when the page next asks. Only a real change counts, so the readings cannot feed themselves.
+export function rereadOnTaskChange(runner, broadcast, { minMs = 3000 } = {}) {
+  const bucket = getPeerCacheBucket(runner);
+  const sig = JSON.stringify([
+    (runner.tasksCache ?? []).map(t => [t.repo, t.id, t.status, t.note]),
+    [...(runner._held?.values() ?? [])].map(h => [h.repo, h.task]),
+    (runner.activeClaims ?? []).map(c => [c.repo, c.task ?? c.taskId, c.pc, c.status]),
+  ]);
+  if (sig === bucket.tasksSig) return;
+  bucket.tasksSig = sig;
+  for (const peer of runner.config?.ui?.peers ?? []) {
+    if (bucket.due.has(peer.id) || bucket.entries.get(peer.id)?.node?.online === false) continue;
+    bucket.due.add(peer.id);
+    const wait = Math.max(0, minMs - (Date.now() - (bucket.rereadAt.get(peer.id) ?? 0)));
+    setTimeout(() => {
+      bucket.due.delete(peer.id);
+      bucket.rereadAt.set(peer.id, Date.now());
+      rereadAfterChange(runner, peer, broadcast);
+    }, wait).unref?.();
+  }
+}
+
+// The value of the promise, or null when it takes longer than ms.
+async function within(promise, ms) {
+  let timer;
+  const result = await Promise.race([promise, new Promise(resolve => { timer = setTimeout(resolve, ms, null); timer.unref?.(); })]);
+  clearTimeout(timer);
+  return result;
 }
 
 export function isRelayPeerUrl(url) {
@@ -67,63 +162,7 @@ export async function callPeerTransport(runner, peer, subPath, {
 
   if (isRelayPeerUrl(peer.url)) {
     const targetNode = String(peer.url).trim().slice(8);
-    const trig = runner?.config?.trigger ?? {};
-    const relayBase = deriveRelayBaseUrl(trig);
-    const hubToken = trig.token ?? (trig.tokenEnv ? process.env[trig.tokenEnv] ?? '' : '');
-    if (trig.mode !== 'bell-sse' || !relayBase || !hubToken) {
-      throw new Error('这台电脑还没连上云服务器，先在顶部的通知设置里连上');
-    }
-    const box = encryptTunnelPayload({
-      method,
-      path: subPath,
-      body: bodyStr,
-      contentType: effectiveContentType,
-      acceptGzip: true,
-    }, peer.token);
-    const res = await fetch(`${relayBase}/rpc`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${hubToken}`,
-      },
-      body: JSON.stringify({
-        from: runner?.config?.pc ?? 'local',
-        to: targetNode,
-        timeoutMs,
-        box,
-      }),
-      signal: AbortSignal.timeout(timeoutMs + 4_000),
-    });
-    let rawText;
-    try {
-      rawText = await res.text();
-    } catch (err) {
-      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
-        throw new Error(`云中继读取响应超时（${timeoutMs}ms）`);
-      }
-      throw new Error(`云中继传输中断：${err?.message ?? '连接断开'}`);
-    }
-    let envelope = null;
-    try {
-      envelope = rawText ? JSON.parse(rawText) : null;
-    } catch {
-      envelope = null;
-    }
-    if (!res.ok) {
-      throw new Error(envelope?.error || `云中继返回 HTTP ${res.status}`);
-    }
-    if (!envelope || typeof envelope !== 'object' || !envelope.box || typeof envelope.box !== 'object') {
-      throw new Error('云中继响应不完整（缺少加密信封），稍后重试');
-    }
-    let reply;
-    try {
-      reply = decryptTunnelPayload(envelope.box, peer.token);
-    } catch (err) {
-      if (err?.code === 'AUTH_FAILED') {
-        throw new Error('云隧道解密失败：访问密钥不匹配，请重新复制最新配对码');
-      }
-      throw new Error(`云中继响应异常（${err?.message ?? '信封损坏'}），稍后重试`);
-    }
+    const reply = await relayRpc(runner, targetNode, peer.token, { method, path: subPath, body: bodyStr, contentType: effectiveContentType }, timeoutMs);
     return {
       status: Number(reply?.status ?? 502),
       contentType: String(reply?.contentType ?? 'application/json; charset=utf-8'),
@@ -390,6 +429,16 @@ export async function nudgePeers(runner, repo, { direct = false } = {}) {
 }
 
 // Never mutate cached snapshots: the warning must disappear when a peer goes offline or changes its URL.
+export function qualifyPeerAlert(alert, node) {
+  const nodeId = node?.id ?? alert?.nodeId;
+  const nodeName = node?.name ?? alert?.nodeName;
+  let conclusion = alert?.conclusion;
+  if (nodeId && nodeId !== 'local' && nodeName && typeof conclusion === 'string') {
+    conclusion = conclusion.replace(/^(本机|这台电脑)/, `${nodeName} `);
+  }
+  return { ...alert, conclusion, nodeId, nodeName };
+}
+
 export function withWebhookAlerts(nodes) {
   const groups = new Map();
   for (const node of nodes) {
@@ -662,6 +711,7 @@ export async function handlePeerRoutes(req, res, url, route, {
           const existing = peerProjects.find(p => p.repo === hubProj.repo);
           const preservedRoles = Array.isArray(existing?.roles) ? existing.roles : [];
           try {
+            await shareStore(runner, port, hubProj.repo, peer.id);
             const r = await callPeerTransport(runner, peer, '/api/config/project', {
               method: 'POST',
               body: {
@@ -759,6 +809,8 @@ export async function handlePeerRoutes(req, res, url, route, {
         recentEvents: localSnap.recentEvents ?? [],
         memory: localSnap.memory ?? {},
         activeRuns: localSnap.activeRuns,
+        capabilities: localSnap.capabilities,
+        slots: localSnap.slots,
         counts: countTasks(localSnap.tasks, localSnap.activeRuns),
       },
       version: repoRoot ? getRepoVersion(repoRoot) : { isGit: false, sha: null },
@@ -778,6 +830,10 @@ export async function handlePeerRoutes(req, res, url, route, {
     const now = Date.now();
     const peerResults = await Promise.all(
       peers.map(async peer => {
+        // What we remember from before a change is no longer true, so wait a moment for the new reading.
+        const changed = bucket.changed.get(peer.id);
+        const before = bucket.entries.get(peer.id);
+        if (changed && before) return (await within(changed, CHANGED_WAIT_MS)) ?? before.node;
         if (fresh) {
           return await refreshPeerCached(runner, peer, broadcast);
         }
@@ -789,43 +845,24 @@ export async function handlePeerRoutes(req, res, url, route, {
           }
           return entry.node;
         }
-        const p = refreshPeerCached(runner, peer, broadcast);
-        let timer;
-        const result = await Promise.race([
-          p,
-          new Promise(resolve => {
-            timer = setTimeout(() => resolve(makeOfflinePeerNode(peer, '连接探测中...', { pending: true })), COLD_WAIT_BUDGET_MS);
-            timer.unref?.();
-          }),
-        ]);
-        clearTimeout(timer);
-        return result;
+        const node = await within(refreshPeerCached(runner, peer, broadcast), COLD_WAIT_BUDGET_MS);
+        return node ?? makeOfflinePeerNode(peer, '连接探测中...', { pending: true });
       })
     );
 
     const nodes = withWebhookAlerts([localNode, ...peerResults]);
-    const taskMap = new Map();
+    if (runner) catchUp(runner, nodes);
     const alerts = [];
     const conflicts = [];
     for (const n of nodes) {
-      for (const t of n.tasks ?? []) {
-        const key = `${t.repo}:${t.id}`;
-        const cur = taskMap.get(key);
-        const tPrio = TASK_PRIORITY[t.status] ?? 0;
-        const cPrio = cur ? (TASK_PRIORITY[cur.status] ?? 0) : -1;
-        const candidate = { ...t, sourceNode: n.id, sourceNodeName: n.name };
-        if (!cur || tPrio > cPrio || (tPrio === cPrio && t.claim && !cur.claim)) {
-          taskMap.set(key, candidate);
-        }
-      }
       for (const a of n.alerts ?? []) {
-        alerts.push({ ...a, nodeId: n.id, nodeName: n.name });
+        alerts.push(qualifyPeerAlert(a, n));
       }
       for (const c of n.conflicts ?? []) {
         conflicts.push({ ...c, nodeId: n.id, nodeName: n.name });
       }
     }
-    const mergedTasks = [...taskMap.values()];
+    const mergedTasks = mergeFleetTasks(nodes);
     const counts = {
       nodesTotal: nodes.length,
       nodesOnline: nodes.filter(n => n.online).length,
@@ -854,6 +891,7 @@ export async function handlePeerRoutes(req, res, url, route, {
       subPath.startsWith('/api/node/') ||
       subPath.startsWith('/api/peers') ||
       subPath.startsWith('/api/remote-access') ||
+      subPath.startsWith('/api/store/') || // answers with a key, which no page may see
       subPath.startsWith('/api/fleet/')
     ) {
       sendJson(res, 403, { error: '不允许代理此路径' });
@@ -865,6 +903,7 @@ export async function handlePeerRoutes(req, res, url, route, {
       const targetPath = `${subPath}${url.search}`;
       const hasBody = !['GET', 'HEAD'].includes(req.method);
       const rawBody = hasBody ? await readRawBody(req) : null;
+      if (subPath === '/api/config/project' && req.method === 'POST') await shareStore(runner, port, repoIn(rawBody), peerId);
       const timeoutMs = subPath.startsWith('/api/config/adapter/smoke') || subPath.startsWith('/api/accounts/check') || subPath === '/api/config/adapter/info' || subPath.startsWith('/api/config/project') || subPath === '/api/accounts/refresh'
         ? 100_000
         : subPath.startsWith('/api/control/upgrade')
@@ -876,6 +915,7 @@ export async function handlePeerRoutes(req, res, url, route, {
         contentType: hasBody ? (req.headers['content-type'] ?? 'application/json') : null,
         timeoutMs,
       });
+      if (hasBody && upstream.status < 400) rereadAfterChange(runner, peer, broadcast);
       res.writeHead(upstream.status, {
         'Content-Type': upstream.contentType,
         'Cache-Control': 'no-store',

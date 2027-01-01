@@ -54,7 +54,7 @@ export function readRuns(dataDir, { active = new Set(), activity } = {}) {
         const event = e.event === 'task_review' ? e.verdict : e.event;
         if (['task_dispatch', 'accept', 'redo', 'dispatch_error', 'review_error'].includes(event)) {
           const reason = e.error === '额度用完或请求太频繁' ? 'quota' :
-            e.error === '网络不通' || e.error?.startsWith?.('连不上 GitHub') ? 'network' : null;
+            e.error === '网络不通' || /^连不上 ?(?:GitHub|存代码的电脑)/.test(e.error ?? '') ? 'network' : null;
           activity.events.push({ event, ts: e.ts, repo: e.repo, task: Number(e.task), reason });
         }
       }

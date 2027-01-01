@@ -55,8 +55,8 @@ async function showChanges(t, box) {
       if (!['review', 'blocked'].includes(t.status)) return showToast('这个任务已经验收过了，要改就另派一个任务', 'warn');
       const general = document.getElementById('rvNote')?.value.trim() ?? '';
       const note = (general ? `${general}；` : '') + notes.map((n, i) => `${i + 1}. ${n.file} 第 ${n.line} 行${n.t === '-' ? '（删掉的）' : ''}：${n.text}`).join('；');
-      await submitReview(t, { verdict: 'redo', note }, send);
-      changeNotes.delete(key);
+      // Line remarks stay where they are on failure; only the general box is filled back.
+      if (await submitReview(t, { verdict: 'redo', note }, { rvNote: general })) changeNotes.delete(key);
     }
   };
 }

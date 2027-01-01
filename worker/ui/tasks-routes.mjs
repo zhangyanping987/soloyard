@@ -3,9 +3,10 @@ import { REVIEW_MODES, isGmRole } from '../lib/ai-review.mjs';
 import { explainGitError } from '../lib/git-engine.mjs';
 import { taskChanges } from '../lib/task-changes.mjs';
 import { matchesRole } from '../sources/markdown-plan.mjs';
+import { editPlanTask } from '../lib/tasks-cli.mjs';
 import { listFleetProjects, nudgePeers } from './peers-routes.mjs';
 
-export async function handleTaskRoutes(req, res, url, route, { runner, dataDir, isWorkerNode, dispatchTaskFn, reviewTaskFn, sendJson, readJsonBody }) {
+export async function handleTaskRoutes(req, res, url, route, { runner, dataDir, isWorkerNode, dispatchTaskFn, reviewTaskFn, editTaskFn = editPlanTask, sendJson, readJsonBody }) {
   const reply = (status, data) => { sendJson(res, status, data); return true; };
   if (route === '/api/tasks/review' && req.method === 'POST') {
     if (isWorkerNode) {
@@ -23,7 +24,7 @@ export async function handleTaskRoutes(req, res, url, route, { runner, dataDir, 
     try {
       const out = await reviewTaskFn({
         repo,
-        url: proj?.url ?? null,
+        url: proj?.url ?? runner?.codeUrl?.(repo) ?? null,
         branch: String(body?.branch ?? proj?.branch ?? 'dev').trim() || 'dev',
         id,
         verdict: body?.verdict,
@@ -32,6 +33,7 @@ export async function handleTaskRoutes(req, res, url, route, { runner, dataDir, 
           String(body?.note ?? '').trim(),
         ].filter(Boolean).join('；'),
         reviewer: reviewer || '用户',
+        ...(body?.startNow === true ? { startNow: true } : {}),
         sshKeyPath: proj?.sshKeyPath ?? null,
       });
       runner?._writeAudit?.({
@@ -47,6 +49,38 @@ export async function handleTaskRoutes(req, res, url, route, { runner, dataDir, 
     }
   }
 
+  if (route === '/api/tasks/edit' && req.method === 'POST') {
+    if (isWorkerNode) return reply(403, { error: '这台是干活的电脑，请到主电脑上改任务' });
+    const body = await readJsonBody(req);
+    const repo = String(body?.repo ?? '').trim();
+    const id = Number(body?.task);
+    const by = String(body?.by ?? body?.dispatchedBy ?? '').trim();
+    if (!repo || !Number.isInteger(id) || id <= 0) return reply(400, { error: '缺少仓库或任务号' });
+    if (/^lead:/i.test(by) && by.slice(5).trim().toLowerCase() !== repo.toLowerCase()) return reply(403, { error: '项目负责人只能改自己仓库的任务' });
+    const proj = (runner?.config?.projects ?? []).find(p => p.repo === repo);
+    // Who holds a task is not written in the task list.
+    const now = runner?.tasksCache?.find(t => t.repo === repo && t.id === id);
+    if (now && (now.status === 'running' || now.claim || now.reviewingBy)) return reply(409, { error: `任务 #${id} 有 AI 正在做或正在验收，先让它停下来` });
+    try {
+      const out = await editTaskFn({
+        repo, url: proj?.url ?? runner?.codeUrl?.(repo) ?? null, branch: String(body?.branch ?? proj?.branch ?? 'dev').trim() || 'dev', sshKeyPath: proj?.sshKeyPath ?? null,
+        id, action: body?.action, note: String(body?.note ?? ''), by, assignee: String(body?.assignee ?? ''), targetPc: String(body?.targetPc ?? ''), waitFor: body?.waitFor ?? null,
+        seenNote: typeof body?.seenNote === 'string' ? body.seenNote : null,
+      });
+      if (!out.already) {
+        runner?._writeAudit?.({
+          event: 'task_edit', source: String(req.headers['x-af-source'] || 'ui'), repo, task: id, title: out.title, verdict: out.action, reviewer: by || '用户',
+          ...(body?.assignee ? { assignee: String(body.assignee) } : {}), ...(body?.waitFor ? { waitFor: Number(body.waitFor) } : {}),
+        });
+        if (proj && runner?.evaluateRepo) runner.evaluateRepo(repo).catch(() => {});
+        nudgePeers(runner, repo).catch(() => {});
+      }
+      return reply(200, out);
+    } catch (err) {
+      return reply(400, { error: err?.message ?? '没改成' });
+    }
+  }
+
   if (route === '/api/tasks/changes' && req.method === 'GET') {
     const proj = (runner?.config?.projects ?? []).find(p => p.repo === url.searchParams.get('repo'));
     const id = Number(url.searchParams.get('task'));
@@ -55,7 +89,7 @@ export async function handleTaskRoutes(req, res, url, route, { runner, dataDir, 
     try {
       return reply(200, await taskChanges(mirror, { id, branch: proj.branch ?? 'dev', sshKeyPath: proj.sshKeyPath ?? null }));
     } catch (err) {
-      return reply(400, { error: explainGitError(err, { repo: proj.repo, branch: proj.branch ?? 'dev' }) });
+      return reply(400, { error: explainGitError(err, { repo: proj.repo, branch: proj.branch ?? 'dev', url: proj.url ?? runner?.codeUrl?.(proj.repo) }) });
     }
   }
 
@@ -118,7 +152,7 @@ export async function handleTaskRoutes(req, res, url, route, { runner, dataDir, 
     try {
       const out = await dispatchTaskFn({
         repo,
-        url: proj?.url ?? null,
+        url: proj?.url ?? runner?.codeUrl?.(repo) ?? null,
         branch,
         title,
         assignee,

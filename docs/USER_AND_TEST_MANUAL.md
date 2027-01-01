@@ -46,7 +46,7 @@ flowchart LR
 ### 双通道解耦
 
 - **控制面（云隧道 `relay://` 或局域网直连）**：负责实时查询各节点状态、CLI 体检、跨节点同步 GitHub 登录态、同步项目元数据与远程发起控制动作。**不传源码、不存仓库明文。**
-- **代码与任务面（GitHub 私有仓库）**：所有任务计划（`plan.md`）、原子抢锁（`refs/claims/<task>` + Fencing `epoch`）、代码分支（`task/<id>-e<epoch>`）、PR 与服务端 `merge-gate` 门禁全部独立走 GitHub。
+- **代码与任务面（GitHub 私有仓库，或你自己的一台电脑）**：所有任务计划（`plan.md`）、原子抢锁（`refs/claims/<task>` + Fencing `epoch`）、代码分支（`task/<id>-e<epoch>`）、PR 与服务端 `merge-gate` 门禁全部独立走 GitHub。
 
 ---
 
@@ -68,7 +68,7 @@ curl -fsSL https://raw.githubusercontent.com/zhangyanping987/soloyard/main/scrip
 irm https://raw.githubusercontent.com/zhangyanping987/soloyard/main/scripts/install.ps1 | iex
 ```
 
-安装后打开 `http://127.0.0.1:4310`，跟着安装向导走：选用途 → 登录 GitHub → 登录 AI 工具 → 加项目、选团队，就能派任务。
+安装后打开 `http://127.0.0.1:4310`，跟着安装向导走：选用途 → 登录 GitHub（项目存在自己电脑上可跳过）→ 登录 AI 工具 → 加项目、选团队，就能派任务。
 
 ---
 
@@ -151,6 +151,7 @@ irm https://raw.githubusercontent.com/zhangyanping987/soloyard/main/scripts/inst
 ### 核心面板与工作区
 
 1. **KPI 统计条与状态筛选**：一眼查看待做、正在做、待验收、卡住的数量；点一下只看那一类，右侧支持「看板 / 列表 / 关系图」切换与「已完成 (N)」开关。
+   任务没人能接、或一直等着已放弃的任务，会出现在“要你处理”里；点开任务即可“换人做”“不等 #N 了”，任务窗口里还有“不做了”（可“重新放回待做”）。
 2. **任务 & 人物看板（`#projectBoard`）**：
    - 每个项目卡片展示中文简称（`displayName`）和岗位，正在做的任务标在岗位上；
    - 点击项目卡片直接过滤下方看板；主节点勾选 `roles: []` 即进入 **纯看板 / 指挥部模式**（只同步进度、不抢活）；
@@ -229,6 +230,7 @@ Grok Build 在接单电脑上运行命令行。Grok Bot 通过 Webhook 收到请
 | `fleet_task_add` | 向目标仓库 `plan.md` 派发新任务（支持依赖与调度标签） |
 | `fleet_intervene` | 对指定任务注入高优先级指导并触发真实抢锁接管 |
 | `fleet_task_review` | 验收或打回任务；`selected` 写明选用的图 |
+| `fleet_task_edit` | 不做了、重新放回待做、换人做、不等某个任务；有 AI 正在做时不能改。网页上在任务窗口里点 |
 | `fleet_roles` | 岗位预设、分配岗位、设置电脑用途 |
 | `fleet_cli_toggle` / `fleet_remove_project` | 启停 AI 工具 / 移除项目 |
 | `fleet_accounts` | 账号、额度查询与切换 |
@@ -253,6 +255,8 @@ Grok Build 在接单电脑上运行命令行。Grok Bot 通过 Webhook 收到请
 | `节点:<id>` | `节点:worker-gpu` | 定向分配给指定节点名称 |
 | `等 N`（`--depends`） | `等 1、2` | 前置任务做完（待验收也算）才开始 |
 | `等 N 验收`（`--depends-accepted`） | `等 1、2 验收` | 前置任务要验收通过才开始；被打回就继续等 |
+
+第一条记录（`执行：`、`打回 日期` 等）之前的说明照常识别；记录里只有“整句就是指令”的才算，例如 `…；等 3；…`。AI 汇报里提到的“等 3”不会让任务去等。
 
 自定义岗位模板写在 `worker.json` 的 `rolePresets`（或用 `fleet_roles` 的 `upsert_preset`），保存后“加入项目”里会多一个按钮：
 

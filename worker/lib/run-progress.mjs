@@ -73,7 +73,8 @@ export function createProgressTracker({
     const lines = String(chunk ?? '')
       .split(/\r?\n/)
       .map(l => l.trim())
-      .filter(Boolean)
+      // The echo of the prompt and the session header are not the AI doing anything.
+      .filter(l => l && !/^\{"type":"(?:user|system)"/.test(l))
       .slice(-30);
     let matched = null;
     for (const line of lines) {

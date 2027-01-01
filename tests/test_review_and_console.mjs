@@ -5,6 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { latestReply } from '../worker/lib/questions.mjs';
 import { fileURLToPath } from 'node:url';
 import { evaluateMergeGate } from '../templates/merge-gate.mjs';
 import { updatePlanRow } from '../templates/merge-finish.mjs';
@@ -30,7 +31,7 @@ const statusOf = (text, id) => parseMarkdownPlan(text, { repo: 'o/r' }).tasks.fi
 test('review accepts finished work and sends finished or blocked work back with a reason', () => {
   const accepted = reviewPlanRow(PLAN, { id: 1, verdict: 'accept', reviewer: '用户' }).content;
   assert.equal(statusOf(accepted, 1).status, 'done');
-  assert.throws(() => reviewPlanRow(accepted, { id: 1, verdict: 'accept' }), /不在待验收/);
+  assert.throws(() => reviewPlanRow(accepted, { id: 1, verdict: 'accept' }), /已经验收过了/);
 
   // Reopening accepted work must not leave the acceptance mark behind, or the redone work would skip review.
   const reopened = reviewPlanRow(accepted, { id: 1, verdict: 'redo', note: '按钮|太小\n要大一点' }).content;
@@ -45,6 +46,39 @@ test('review accepts finished work and sends finished or blocked work back with 
   assert.throws(() => reviewPlanRow(PLAN, { id: 3, verdict: 'redo', note: 'x' }), /不能打回/);
   assert.throws(() => reviewPlanRow(PLAN, { id: 1, verdict: 'redo' }), /写清楚/);
   assert.throws(() => reviewPlanRow(PLAN, { id: 9, verdict: 'accept' }), /没有 #9/);
+});
+
+test('sending back twice is no error: the same words change nothing, new words are added', () => {
+  const once = reviewPlanRow(PLAN, { id: 1, verdict: 'redo', note: '按钮太小', reviewer: '用户' }).content;
+  const same = reviewPlanRow(once, { id: 1, verdict: 'redo', note: '按钮太小', reviewer: '用户' });
+  assert.equal(same.already, 'same');
+  assert.equal(same.content, once);
+  const added = reviewPlanRow(once, { id: 1, verdict: 'redo', note: '颜色也要改', reviewer: '用户' });
+  assert.equal(added.already, 'added');
+  const task = statusOf(added.content, 1);
+  assert.equal(task.status, 'todo');
+  assert.equal(latestReply(task.note).text, '按钮太小。补充：颜色也要改', 'the worker reads both');
+  assert.equal(task.note.match(/打回 \d{4}-/g).length, 1, 'counts as one round of rework');
+  assert.throws(() => reviewPlanRow(once.replace('| 未做 | 由 dev-1 做；执行', '| 进行中 | 由 dev-1 做；执行'), { id: 1, verdict: 'redo', note: 'x' }), /等它交回来/);
+});
+
+test('a task kept for the person starts once the person sends it back, not when an AI does', () => {
+  const kept = PLAN.replace('| 已做 | 由 dev-1 做；', '| 已做 | 用户当面叫：等密钥；由 dev-1 做；');
+  assert.notEqual(kept, PLAN);
+  assert.equal(statusOf(reviewPlanRow(kept, { id: 1, verdict: 'redo', note: 'x' }).content, 1).inPerson, true);
+  assert.equal(statusOf(reviewPlanRow(kept, { id: 1, verdict: 'redo', note: 'x', startNow: true }).content, 1).inPerson, false);
+});
+
+test('after a decision the board changes at once and does not ask again while the list is still old', () => {
+  const src = fs.readFileSync(new URL('../worker/ui/web/task-view.js', import.meta.url), 'utf8');
+  const code = src.slice(src.indexOf('let sentTasks = [];'), src.indexOf('function updateReviewOptions'));
+  const { withSentTasks, decidedTasks } = new Function(`${code}; return { withSentTasks, decidedTasks };`)();
+  const old = { repo: 'a/b', id: 10, status: 'review', note: '做完了' };
+  decidedTasks.set('a/b#10', { was: 'review', note: old.note, status: 'todo', at: Date.now() });
+  assert.equal(withSentTasks([old])[0].status, 'todo');
+  assert.equal(withSentTasks([old])[0].status, 'todo', 'every refresh until the list has caught up');
+  assert.equal(withSentTasks([{ ...old, note: '做完了；打回', status: 'running' }])[0].status, 'running');
+  assert.equal(withSentTasks([old])[0].status, 'review', 'the real list has the last word');
 });
 
 test('a worker cannot accept its own work through its summary', () => {
@@ -118,7 +152,7 @@ test('a policy violation by the current worker blocks the task; a stale worker i
     assert.equal(run(2), 0);
     const blocked = JSON.parse(fs.readFileSync(f('env.json'), 'utf8'));
     assert.equal(blocked.status, 'blocked');
-    assert.match(blocked.summary, /不符合仓库规则.*改好了/);
+    assert.match(blocked.summary, /不能改的地方.*改好了/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -235,4 +269,69 @@ test('a program started by hand from a desktop terminal is not taken for the bac
   assert.equal(isOwnService({ INVOCATION_ID: 'x', SYSTEMD_EXEC_PID: '3' }, 7), false, 'it would stop and not come back');
   assert.equal(isOwnService({ INVOCATION_ID: 'x' }, 7), true, 'older systemd says no more than this');
   assert.equal(isOwnService({}, 7), false);
+});
+
+// decide() and the list it corrects, cut out of the page script and run without a browser.
+function decidingPage(tasks) {
+  const src = fs.readFileSync(new URL('../worker/ui/web/task-view.js', import.meta.url), 'utf8');
+  const cut = (from, to) => src.slice(src.indexOf(from), src.indexOf(to));
+  const code = `${cut('// Every button that moves a task goes through here', 'function submitReview')}\n${cut('let sentTasks = [];', 'function updateReviewOptions')}`;
+  const state = { tasks };
+  const toasts = [];
+  const document = { getElementById: () => ({ close() {} }), querySelector: () => null };
+  const page = new Function('state', 'document', 'render', 'showToast', 'refresh', 'openTask',
+    `${code}; return { decide, withSentTasks, sentTasks: () => sentTasks, send: s => sentTasks.push(s) };`)(
+    state, document, () => {}, (text, tone) => toasts.push([text, tone]), () => {}, () => {});
+  return { ...page, state, toasts };
+}
+
+test('a pressed button moves the card at once and old lists do not move it back', async () => {
+  const old = { repo: 'a/b', id: 1, status: 'blocked', note: 'x' };
+  const page = decidingPage([old]);
+  let answer;
+  let calls = 0;
+  const send = () => { calls++; return new Promise(resolve => { answer = resolve; }); };
+  const first = page.decide(old, 'todo', send);
+  assert.deepEqual([page.state.tasks[0].status, page.state.tasks[0].sending], ['todo', true]);
+  assert.equal(page.withSentTasks([old])[0].status, 'todo');
+  assert.equal(page.withSentTasks([{ ...old, note: 'changed already' }])[0].sending, true);
+  assert.equal(await page.decide(old, 'todo', send), false);
+  assert.equal(calls, 1, 'pressing again sends nothing');
+  answer('sent');
+  assert.equal(await first, true);
+  assert.deepEqual([page.state.tasks[0].status, page.state.tasks[0].sending], ['todo', false]);
+  assert.equal(page.withSentTasks([old])[0].status, 'todo');
+});
+
+test('a button that did not work puts the card back as it was', async () => {
+  const old = { repo: 'a/b', id: 1, status: 'running', note: 'x', claim: { runId: 'r1' }, phase: 'merging' };
+  const page = decidingPage([old]);
+  assert.equal(await page.decide(old, 'todo', async () => { throw new Error('nope'); }), false);
+  assert.deepEqual(page.state.tasks[0], old);
+  assert.equal(page.withSentTasks([old])[0].status, 'running');
+  assert.match(page.toasts.at(-1)[0], /nope/);
+
+  // A second button failing leaves the first, already sent, decision in force.
+  const review = { repo: 'a/b', id: 2, status: 'review', note: 'y' };
+  page.state.tasks = [review];
+  await page.decide(review, 'todo', async () => 'sent');
+  await page.decide(page.state.tasks[0], 'running', async () => { throw new Error('nope'); });
+  assert.equal(page.withSentTasks([review])[0].status, 'todo');
+});
+
+test('a released task somebody else took since shows as running', async () => {
+  const old = { repo: 'a/b', id: 1, status: 'running', note: 'x', claim: { runId: 'r1' } };
+  const page = decidingPage([old]);
+  await page.decide(old, 'todo', async () => 'released');
+  assert.equal(page.withSentTasks([old])[0].status, 'todo');
+  assert.equal(page.withSentTasks([{ ...old, claim: { runId: 'r2' } }])[0].status, 'running');
+});
+
+test('a task just sent stays on the board when the list on screen is corrected again', async () => {
+  const task = { repo: 'a/b', id: 1, status: 'review', note: '' };
+  const page = decidingPage([task]);
+  page.send({ repo: 'a/b', id: 2, status: 'todo', note: '', sentAt: Date.now() });
+  page.state.tasks = page.withSentTasks(page.state.tasks);
+  await page.decide(task, 'done', async () => 'ok');
+  assert.deepEqual(page.withSentTasks([task]).map(t => t.id), [1, 2]);
 });

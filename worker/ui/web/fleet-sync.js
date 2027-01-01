@@ -1,13 +1,22 @@
 let refreshSeq = 0;
 let sseDebounceTimer = null;
 let fleetFetchInFlight = false;
+let fleetFetchAgain = false;
+// A `fresh` request runs beside an ordinary one, so the answers can come back out of order.
+let fleetAsked = 0;
+let fleetShown = 0;
 
 async function fetchFleetOverviewOnly({ fresh = false } = {}) {
-  if (fleetFetchInFlight && !fresh) return;
+  if (fleetFetchInFlight && !fresh) {
+    fleetFetchAgain = true;
+    return;
+  }
   fleetFetchInFlight = true;
+  const no = ++fleetAsked;
   try {
     const fleet = await fetch(`/api/fleet/overview${fresh ? '?fresh=1' : ''}`).then(r => r.json()).catch(() => null);
-    if (fleet) {
+    if (fleet && no >= fleetShown) {
+      fleetShown = no;
       state.fleet = fleet;
       if (state.activeNode === 'ALL') {
         state.tasks = withSentTasks(fleet.tasks ?? []);
@@ -16,6 +25,10 @@ async function fetchFleetOverviewOnly({ fresh = false } = {}) {
     }
   } finally {
     fleetFetchInFlight = false;
+    if (fleetFetchAgain) {
+      fleetFetchAgain = false;
+      fetchFleetOverviewOnly();
+    }
   }
 }
 

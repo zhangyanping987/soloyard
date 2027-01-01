@@ -25,7 +25,9 @@ export function reviewSelectionRole(role, policy = {}) {
     ...role, cli,
     accountId: cli === role.cli ? role.accountId : null,
     cliHome: cli === role.cli ? role.cliHome : null,
-    fallbackClis: policy.onFailure === 'fallback_ai' ? (role.fallbackClis ?? []).filter(n => n !== cli) : [],
+    fallbackClis: (policy.onFailure === 'fallback_ai' || policy.fallbackOnCooldown === true)
+      ? (role.fallbackClis ?? []).filter(n => n !== cli)
+      : [],
   };
 }
 
@@ -74,7 +76,7 @@ export function plainNote(text, max = 220) {
     .replace(/验收通过/g, '通过验收').replace(/要用户定|负责人拿不准|用户当面叫|待复核/g, '')
     .replace(/等 ?(?=\d)/g, '等第').replace(/并行(?=[A-Z])/g, '并行-')
     .replace(/由(?=[^，,；;。|]{1,40}?做)/g, '经').replace(/(需|占|节点|needs|slots|node)\s*[:：]/gi, '$1 ')
-    .replace(/(执行|开始|完成|打回|提问|回答)(?=：| \d{4}-)/g, '$1 -');
+    .replace(/(执行|开始|完成|打回|提问|回答|自动续做|不做了|放回|换人)(?=：| \d{4}-)/g, '$1 -');
 }
 
 // Notes grow with every round: keep the request at the start and the latest exchange at the end.
@@ -83,7 +85,7 @@ export function clipNote(note, head = 700, tail = 1100) {
   return s.length <= head + tail ? s : `${s.slice(0, head)} ……（中间省略）…… ${s.slice(-tail)}`;
 }
 
-export function buildReviewPrompt({ level, project, task, commits, stat, pictures = [], specPath, guideFiles = [], cli = '', pc = '', memory = '', canRemember = false, evidence = '', skills = '' }) {
+export function buildReviewPrompt({ level, project, task, commits, stat, pictures = [], specPath, guideFiles = [], cli = '', pc = '', memory = '', canRemember = false, evidence = '', skills = '', merged = null }) {
   const up = level === 'gm' ? '用户' : '总经理';
   return [
     `你是 ${project.repo} 的${level === 'gm' ? '总经理' : '项目负责人'}（${cli}），在 ${pc} 上验收任务 #${task.id}：${task.title}`,
@@ -93,6 +95,12 @@ export function buildReviewPrompt({ level, project, task, commits, stat, picture
     commits.length ? `这个任务的提交：${commits.join('、')}。用 git show 看改了什么。改动概况：\n${stat}` : '没找到这个任务的提交，很可能什么文件都没改。',
     pictures.length ? `交上来的图已经下到本地，跟画面有关的要求，打开图亲眼看过再下结论：${pictures.join('、')}` : '',
     evidence,
+    merged ? [
+      '## 合并前的测试（系统跑的，不是做的人写的）',
+      merged.text,
+      merged.tests === 'passed' ? '这是系统在合并前实际跑过的，可以当证据。这台电脑缺环境跑不了测试，不算拿不准的理由，也不用重跑；把力气放在看代码是否满足要求。'
+        : merged.tests === 'outdated' ? '合在一起的结果没有测过，不能当成测试通过。' : '合并前没有跑测试，不能当成测试通过。',
+    ].join('\n') : '',
     skills,
     memory,
     '## 怎么验',
@@ -106,6 +114,7 @@ export function buildReviewPrompt({ level, project, task, commits, stat, picture
     '  打回之前再核对一遍：你说写错的那句，用命令在交上来的文件里搜得到才算；说少了什么，也先搜一遍确认真的没有。搜的命令和结果写进 checked。对不上就是你看错了，不要打回。',
     `- unsure：你判断不了，交给${up}定，写清楚拿不准什么。`,
     '- user：只有用户能定的事，比如挑图和审美、花钱、新方向、合并到 main、放宽权限。',
+    level === 'gm' ? '用户不懂技术：只有用户能定的事才交给用户；技术上的问题你自己判断，判断不了就选 redo 并说清还缺什么。' : '',
     `把结论写进当前文件夹的 ${REVIEW_FILE}，只要这一个文件，格式：`,
     '{ "verdict": "accept 或 redo 或 unsure 或 user", "reason": "大白话，100 字以内", "checked": ["实际检查了什么，看到什么结果"] }',
     canRemember ? [

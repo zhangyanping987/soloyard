@@ -13,6 +13,7 @@ let state = {
   repo: 'ALL',
   statusFilter: 'ALL',
   search: '',
+  pausing: new Map(), // computer -> true (pausing) or false (resuming), until it answers
   showDone: (() => { try { return localStorage.getItem('af_show_done') === '1'; } catch { return false; } })(),
   view: (() => { try { return localStorage.getItem('af_view') || 'board'; } catch { return 'board'; } })(),
   theme: (() => { try { return localStorage.getItem('af_theme') || 'auto'; } catch { return 'auto'; } })(),
@@ -29,6 +30,18 @@ let cliLoginPollTimer = null;
 let activeCliLoginTarget = null;
 let activeCliLoginAccountId = 'default';
 let autoSelectedAllOnce = false;
+
+const knownProjects = () => [state.localConfig, state.config, ...(state.fleet?.nodes ?? [])].flatMap(n => n?.projects ?? []);
+
+// Where a project's code really is, in words.
+function placeName(repo) {
+  return knownProjects().find(p => p.repo === repo && p.store)?.store.name || 'GitHub';
+}
+
+// Whether any project has anything to do with GitHub; null while there is no project to go by.
+function usesGithub(projects = knownProjects()) {
+  return projects.length ? projects.some(p => !p.store || p.merging?.by === 'github') : null;
+}
 
 function hasPeers() {
   return (state.localConfig?.peers?.length ?? 0) > 0;
@@ -97,6 +110,25 @@ document.addEventListener('close', e => {
   const el = document.getElementById('toast');
   if (e.target.contains?.(el)) document.body.appendChild(el);
 }, true);
+
+// One press, one action: the button says so at once and cannot be pressed again until it is over.
+// A failure is shown in `box`, or as a short message. Returns what fn returns, undefined after a failure.
+async function withBusy(btn, text, fn, box = '') {
+  if (btn?.disabled) return undefined;
+  const before = btn?.textContent;
+  if (btn) { btn.disabled = true; btn.textContent = text; }
+  try {
+    return await fn();
+  } catch (err) {
+    // fetch() itself only fails when nothing answers.
+    const msg = err instanceof TypeError ? '连不上这台电脑上的服务，再试一次' : err.message;
+    if (box) showBoxError(box, msg);
+    else showToast(msg, 'bad');
+    return undefined;
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = before; }
+  }
+}
 
 // One small dialog for every question. `onOk` may throw: its message is shown and the dialog stays open.
 function openAsk({ title, html = '', okText = '确定', cancelText = '取消', danger = false, onOk = () => true }) {

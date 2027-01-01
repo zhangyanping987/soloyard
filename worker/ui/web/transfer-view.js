@@ -23,7 +23,7 @@ async function removeProjectFlow(repo, nodeId) {
     title: `移除「${projectDisplayLabel(repo)}」？`,
     okText: '移除',
     danger: true,
-    html: `<p>以后不再接这个项目的任务。GitHub 上的项目、代码和任务表都不动。</p>` +
+    html: `<p>以后不再接这个项目的任务。项目的代码和任务表都不动。</p>` +
       (all.length > 1 ? `<label class="check-line"><input type="radio" name="scope" value="one" checked /> 只从 ${esc(nodeName(nodeId))} 移除</label>` +
         `<label class="check-line"><input type="radio" name="scope" value="all" /> 从全部 ${all.length} 台电脑移除（${esc(all.map(nodeName).join('、'))}）</label>` : '') +
       `<label class="check-line"><input type="checkbox" name="backup" checked /> 先下载一份设置，以后能导回来</label>` +
@@ -160,7 +160,7 @@ function renderExportTab(body, go, node) {
   const list = node === 'local' ? (state.localConfig?.projects ?? []) : ((state.fleet?.nodes ?? []).find(n => n.id === node)?.projects ?? state.config?.projects ?? []);
   go.textContent = '下载文件';
   go.disabled = !list.length;
-  body.innerHTML = `<p class="hint">把项目设置存成一个文件，换电脑、重装系统或备份时用。文件里没有密码和密钥，新电脑上要重新登录 GitHub 和 AI 工具。</p>` +
+  body.innerHTML = `<p class="hint">把项目设置存成一个文件，换电脑、重装系统或备份时用。文件里没有密码和密钥，新电脑上要重新登录 AI 工具（用 GitHub 的话它也要登录）。</p>` +
     (hasPeers() ? `<div class="field"><label for="tfNode">哪台电脑的设置</label><select id="tfNode">${nodeOptions(onlineNodeIds(), node)}</select></div>` : '') +
     (list.length ? list.map(p => `<label class="check-line"><input type="checkbox" value="${esc(p.repo)}" checked /> ${esc(p.displayName || p.repo)} <span class="hint">${(p.roles ?? []).length ? `${p.roles.length} 个岗位` : '只看进度'}</span></label>`).join('') : '<div class="hint">这台电脑没有接项目</div>');
   const sel = body.querySelector('#tfNode');

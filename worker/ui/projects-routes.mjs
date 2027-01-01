@@ -4,6 +4,7 @@ import { applyRolePresetUpsert, resolveEffectiveNodeRole } from '../lib/config-s
 import { migrateFromPollDir } from '../lib/migrate.mjs';
 import { exportProjects, previewTransfer, readTransferFile, rolesFor, usableClis, withoutCommands } from '../lib/project-transfer.mjs';
 import { callPeerTransport, invalidatePeerCache } from './peers-routes.mjs';
+import { shareStore } from './store-routes.mjs';
 
 // Only local workflows use this client. Guard the originating route before making
 // a request; it must not accept a peer's request and reissue it as a local one.
@@ -68,6 +69,7 @@ async function moveProject(runner, port, { repo, from, to, tools = {}, keepWatch
   // Add it there first; only when that worked is it taken away here, so a failure never loses the settings.
   const kept = there?.roles ?? [];
   const moved = rolesFor({ ...project, roles: project.roles.filter(r => !kept.some(k => k.id === r.id)) }, { usable, tools });
+  if (target.id !== 'local') await shareStore(runner, port, repo, target.id);
   const saved = await ask(target, '/api/config/project', { method: 'POST', body: { ...project, displayName: project.displayName ?? '', roles: [...kept, ...moved] } });
   if (saved.syncError) throw new Error(`已加到 ${target.name}，但它还读不到这个项目：${saved.syncError}。${source.name} 上的先没动，弄好后再搬一次`);
 
@@ -116,7 +118,7 @@ export async function handleProjectRoutes(req, res, url, route, { loopback, runn
         const p = want.commands === true ? found : withoutCommands(found);
         try {
           const roles = rolesFor(p, { usable, tools: want.tools });
-          const reason = await verifyRepoFn?.({ repo: p.repo, branch: p.branch });
+          const reason = runner.codeUrl?.(p.repo) ? '' : await verifyRepoFn?.({ repo: p.repo, branch: p.branch });
           if (reason) throw new Error(reason);
           const out = await runner.upsertProject({ ...p, displayName: p.displayName ?? '', roles });
           results.push({ repo: p.repo, ok: true, warning: out.syncError ?? '' });

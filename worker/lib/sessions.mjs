@@ -1,5 +1,6 @@
 // Remembers which AI session did a task and what it left unmerged, so work that comes back
 // (sent back, answered, or cut short) goes on where it stopped instead of starting over.
+import fs from 'node:fs';
 import path from 'node:path';
 import { ENVELOPE_FILENAME } from './envelope.mjs';
 import { gitExec } from './git-engine.mjs';
@@ -30,21 +31,55 @@ export function findSession(dataDir, key, { role, cli, accountId, now = Date.now
   return { ...r, sessionId: r.cli === cli && r.accountId === accountId ? r.sessionId ?? null : null };
 }
 
-// Puts unmerged work back on top of the current version, as uncommitted changes.
-export function restoreWork(workspaceDir, { sha, runId }, baseSha) {
-  if (!/^[0-9a-f]{40}$/.test(sha ?? '')) return false;
-  const git = (...args) => gitExec(workspaceDir, args, { env: { ...process.env, GIT_LFS_SKIP_SMUDGE: '1' } });
+const MAX_MERGE_BYTES = 1024 * 1024;
+
+// A picture, a big file or an LFS pointer with markers in it would only be broken.
+function mergeable(full) {
   try {
-    if (git('log', '-F', `--grep=[run:${runId}]`, '--format=%h', '-n', '1', baseSha).trim()) return false; // already merged
-    git('merge', '--squash', sha);
+    if (fs.statSync(full).size > MAX_MERGE_BYTES) return false;
+    const data = fs.readFileSync(full);
+    return !data.includes(0) && !data.includes('version https://git-lfs.github.com/');
+  } catch { return true; }
+}
+
+// Which of these files still have conflict markers in them.
+export function unresolvedConflicts(workspaceDir, files = []) {
+  return files.filter(file => {
+    try { return /^(<{7}|>{7}) /m.test(fs.readFileSync(path.join(workspaceDir, file), 'utf8')); } catch { return false; }
+  });
+}
+
+// Puts unmerged work back on top of the current version, as uncommitted changes. Files that clash keep their conflict
+// markers for the AI to sort out (`conflicts`); what cannot carry markers stays as the project has it (`kept`).
+export function restoreWork(workspaceDir, { sha, runId, conflicts: left = [] }, baseSha) {
+  const nothing = { restored: false, conflicts: [], kept: [] };
+  if (!/^[0-9a-f]{40}$/.test(sha ?? '')) return nothing;
+  const git = (...args) => gitExec(workspaceDir, args, { env: { ...process.env, GIT_LFS_SKIP_SMUDGE: '1' } });
+  const unmerged = () => git('diff', '--name-only', '--diff-filter=U', '-z').split('\0').filter(f => f && f !== ENVELOPE_FILENAME);
+  try {
+    if (git('log', '-F', `--grep=[run:${runId}]`, '--format=%h', '-n', '1', baseSha).trim()) return nothing; // already merged
+    const kept = [];
+    let clashed = [];
+    try {
+      git('merge', '--squash', sha);
+    } catch (err) {
+      clashed = unmerged();
+      if (!clashed.length && !git('ls-files', '-u').trim()) throw err; // not a conflict
+      for (const file of clashed.filter(f => !mergeable(path.join(workspaceDir, f)))) {
+        try { git('checkout', '-q', 'HEAD', '--', file); } catch { git('rm', '-q', '-f', '--', file); }
+        kept.push(file);
+      }
+    }
     git('rm', '-q', '-f', '--ignore-unmatch', ENVELOPE_FILENAME);
     git('reset', '-q');
-    return git('status', '--porcelain').trim() !== '';
+    // Markers an earlier round left behind are still to be sorted out.
+    const conflicts = [...new Set([...clashed.filter(f => !kept.includes(f)), ...unresolvedConflicts(workspaceDir, left)])];
+    return { restored: git('status', '--porcelain').trim() !== '', conflicts, kept };
   } catch {
     try {
       git('reset', '-q', '--hard', baseSha);
       git('clean', '-fdq');
     } catch { /* the folder is prepared again before the next task */ }
-    return false;
+    return nothing;
   }
 }

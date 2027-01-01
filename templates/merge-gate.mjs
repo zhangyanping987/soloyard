@@ -73,6 +73,21 @@ export function resolveRolePolicy(rolesMap, roleId) {
   return null;
 }
 
+const some = (list, n) => `${list.slice(0, n).join('、')}${list.length > n ? ` 等 ${list.length} 个` : ''}`;
+
+// Told to the AI that has to redo it, and shown to the user on the task.
+function howToFix(broken, rolePolicy) {
+  const scope = rolePolicy?.allowedPaths?.length ? `这个岗位能改的范围：${some(rolePolicy.allowedPaths, 8)}。` : '';
+  return `改动碰了不能改的地方，没有合并：${some([...new Set(broken.map(b => b.plain))], 4)}。${scope}把内容放到允许的位置；非改不可就用提问的办法问负责人，不要硬改`;
+}
+
+// A delivery the rules refuse becomes blocked; `retry` lets the merge send it back to the AI instead (merge-finish.mjs).
+export function heldByRules(envelope, gate) {
+  const why = gate.fixable ? gate.how : `改动不符合仓库规则，没有合并：${gate.reasons.slice(0, 3).join('；')}`;
+  const retry = gate.fixable && ['done', 'partial'].includes(envelope.status) ? { why, said: envelope.headline ?? '' } : null;
+  return { ...envelope, status: 'blocked', headline: `${why}。`, summary: `${why}。${envelope.summary ?? ''}`, ...(retry ? { retry } : {}) };
+}
+
 // changes: [{ status: 'A'|'M'|'D'|'R', path: 'relative/path' }]
 export function evaluateMergeGate({
   envelope,
@@ -85,26 +100,33 @@ export function evaluateMergeGate({
   hmacSecret = '',
   targetBranch = null,
 }) {
+  // `violations` is for the log of the gate, `reasons` says the same to the user. `rules` counts those an AI can
+  // put right by itself: where and what kind of files it changed.
   const violations = [];
+  const reasons = [];
+  const broken = [];
+  let rules = 0;
+  const violate = (text, plain) => { violations.push(text); reasons.push(plain); };
+  const rule = (file, text, plain) => { violate(text, plain); broken.push({ file, plain }); rules += 1; };
 
   if (!envelope || typeof envelope !== 'object') {
-    return { ok: false, violations: ['Missing or invalid .worker-envelope.json'] };
+    return { ok: false, violations: ['Missing or invalid .worker-envelope.json'], reasons: ['没有交接单'] };
   }
   if (envelope.schemaVersion !== 1) {
-    violations.push(`Unsupported envelope schemaVersion: ${envelope.schemaVersion}`);
+    violate(`Unsupported envelope schemaVersion: ${envelope.schemaVersion}`, '交接单的版本不认识，把这台电脑的程序更新一下');
   }
   if (!['done', 'partial', 'blocked'].includes(envelope.status)) {
-    violations.push(`Unexpected envelope status for merge-task: ${envelope.status}`);
+    violate(`Unexpected envelope status for merge-task: ${envelope.status}`, '交接单的状态不对');
   }
 
   // Optional HMAC-SHA256 verification (enforced when policy.requireEnvelopeSignature=true or hmacSecret is set)
   if (policy.requireEnvelopeSignature === true || Boolean(hmacSecret)) {
     if (!hmacSecret) {
-      violations.push('Envelope signature required by policy, but ENVELOPE_HMAC_SECRET is missing');
+      violate('Envelope signature required by policy, but ENVELOPE_HMAC_SECRET is missing', '项目要求核对签名，但没有核对用的密钥');
     } else {
       const sigRes = verifyEnvelopeHmac(envelope, hmacSecret);
       if (!sigRes.ok) {
-        violations.push(`Invalid envelope signature (${sigRes.reason})`);
+        violate(`Invalid envelope signature (${sigRes.reason})`, '交接单的签名对不上');
       }
     }
   }
@@ -115,22 +137,22 @@ export function evaluateMergeGate({
     : (currentClaim?.epoch !== undefined && currentClaim?.epoch !== null ? Number(currentClaim.epoch) : null);
   const effectiveEpoch = rawEpoch !== null && Number.isFinite(rawEpoch) ? rawEpoch : null;
   if (policy.requireActiveClaim !== false && (effectiveEpoch === null || !Number.isInteger(effectiveEpoch) || effectiveEpoch <= 0)) {
-    violations.push('Missing or invalid active claim (refs/claims/<task>); refusing unleased merge');
+    violate('Missing or invalid active claim (refs/claims/<task>); refusing unleased merge', '这个任务现在没有记着是谁在做');
   } else if (effectiveEpoch !== null && Number(envelope.epoch) !== Number(effectiveEpoch)) {
-    violations.push(`Stale fencing token: envelope epoch=${envelope.epoch} != current claim epoch=${effectiveEpoch}`);
+    violate(`Stale fencing token: envelope epoch=${envelope.epoch} != current claim epoch=${effectiveEpoch}`, '这是旧一轮的成果');
   }
 
   // Verify branch naming aligns with envelope task & epoch when branchName is provided
   if (branchName) {
     const bm = /^task\/(\d+)-e(\d+)$/.exec(String(branchName).trim());
     if (!bm) {
-      violations.push(`Unexpected task branch name: ${branchName}`);
+      violate(`Unexpected task branch name: ${branchName}`, '成果分支的名字不对');
     } else {
       if (Number(bm[1]) !== Number(envelope.task)) {
-        violations.push(`Branch task mismatch: branch=${bm[1]} != envelope task=${envelope.task}`);
+        violate(`Branch task mismatch: branch=${bm[1]} != envelope task=${envelope.task}`, '成果分支和交接单写的不是同一个任务');
       }
       if (Number(bm[2]) !== Number(envelope.epoch)) {
-        violations.push(`Branch epoch mismatch: branch=${bm[2]} != envelope epoch=${envelope.epoch}`);
+        violate(`Branch epoch mismatch: branch=${bm[2]} != envelope epoch=${envelope.epoch}`, '这是旧一轮的成果');
       }
     }
   }
@@ -138,17 +160,17 @@ export function evaluateMergeGate({
   // Cross-check envelope metadata against the Git claim object when available
   if (currentClaim && typeof currentClaim === 'object') {
     if (currentClaim.status === 'quota_wait') {
-      violations.push('Active claim is parked in quota_wait; refusing unresumed merge');
+      violate('Active claim is parked in quota_wait; refusing unresumed merge', '这个任务还在等额度恢复');
     }
     if (currentClaim.task !== undefined && currentClaim.task !== null && Number(currentClaim.task) !== Number(envelope.task)) {
-      violations.push(`Claim task mismatch: claim task=${currentClaim.task} != envelope task=${envelope.task}`);
+      violate(`Claim task mismatch: claim task=${currentClaim.task} != envelope task=${envelope.task}`, '任务已经换人做了');
     }
     if (currentClaim.role && String(currentClaim.role) !== String(envelope.role)) {
-      violations.push(`Claim role mismatch: claim role=${currentClaim.role} != envelope role=${envelope.role}`);
+      violate(`Claim role mismatch: claim role=${currentClaim.role} != envelope role=${envelope.role}`, '任务已经换人做了');
     }
     // A released task starts again at epoch 1, so only the run id tells a late delivery from the current one.
     if (String(currentClaim.runId ?? '') !== String(envelope.runId ?? '')) {
-      violations.push(`Claim run mismatch: claim run=${currentClaim.runId ?? 'none'} != envelope run=${envelope.runId ?? 'none'}`);
+      violate(`Claim run mismatch: claim run=${currentClaim.runId ?? 'none'} != envelope run=${envelope.runId ?? 'none'}`, '任务已经换人做了');
     }
   }
 
@@ -156,71 +178,73 @@ export function evaluateMergeGate({
   const trusted = violations.length === 0;
 
   if (targetBranch && policy.targetBranch && policy.targetBranch !== targetBranch) {
-    violations.push(`policy.targetBranch is ${policy.targetBranch}, but merge-task.yml merges into ${targetBranch}`);
+    violate(`policy.targetBranch is ${policy.targetBranch}, but merge-task.yml merges into ${targetBranch}`, `项目规则写的合并到 ${policy.targetBranch}，实际要合并到 ${targetBranch}，两边要改成一样`);
   }
 
   // Optional strict role whitelist
   if (Array.isArray(policy.allowedRoles) && policy.allowedRoles.length > 0 && !policy.allowedRoles.includes(envelope.role)) {
-    violations.push(`Role "${envelope.role}" is not in policy.allowedRoles`);
+    violate(`Role "${envelope.role}" is not in policy.allowedRoles`, `项目规则里不让岗位 ${envelope.role} 交活`);
   }
 
   const businessChanges = changes.filter(c => c.path !== '.worker-envelope.json');
   if (businessChanges.length > (policy.maxFilesChanged ?? 60)) {
-    violations.push(`Too many files changed: ${businessChanges.length} > ${policy.maxFilesChanged}`);
+    violate(`Too many files changed: ${businessChanges.length} > ${policy.maxFilesChanged}`, `改的文件太多（${businessChanges.length} 个，上限 ${policy.maxFilesChanged ?? 60}）`);
   }
   if (diffBytes > (policy.maxDiffBytes ?? 524288)) {
-    violations.push(`Diff size exceeds limit: ${diffBytes} > ${policy.maxDiffBytes}`);
+    violate(`Diff size exceeds limit: ${diffBytes} > ${policy.maxDiffBytes}`, '改动太大，超过了项目规则的上限');
   }
 
   const protectedPatterns = policy.protectedPaths ?? [];
   const rolePolicy = resolveRolePolicy(policy.roles, envelope.role);
 
   if (policy.requireRolePolicy === true && !rolePolicy) {
-    violations.push(`Role "${envelope.role}" has no entry in policy.roles`);
+    violate(`Role "${envelope.role}" has no entry in policy.roles`, `项目规则里没写岗位 ${envelope.role} 能改什么`);
   }
 
   for (const ch of businessChanges) {
     // git quotes a path it cannot write plainly; no rule would match it, so it must not pass as harmless.
     if (ch.path?.startsWith('"')) {
-      violations.push(`Unreadable file name: ${ch.path}`);
+      violate(`Unreadable file name: ${ch.path}`, `文件名认不出来：${ch.path}`);
       continue;
     }
     if (matchesAny(ch.path, protectedPatterns)) {
-      violations.push(`Protected path touched: ${ch.path}`);
+      rule(ch.path, `Protected path touched: ${ch.path}`, `${ch.path} 是谁都不能改的文件`);
       continue;
     }
 
     if (policy.forbidTestDeletion !== false && ch.status === 'D' && matchesAny(ch.path, policy.testPathPatterns ?? [])) {
-      violations.push(`Deleting existing test file is forbidden: ${ch.path}`);
+      violate(`Deleting existing test file is forbidden: ${ch.path}`, `不许删已有的测试文件：${ch.path}`);
     }
 
     if (rolePolicy) {
       if (rolePolicy.allowedPaths?.length && !matchesAny(ch.path, rolePolicy.allowedPaths)) {
-        violations.push(`Role "${envelope.role}" may not modify: ${ch.path}`);
+        rule(ch.path, `Role "${envelope.role}" may not modify: ${ch.path}`, `${ch.path} 不在岗位 ${envelope.role} 能改的范围里`);
       }
       if (rolePolicy.addOnly && ch.status !== 'A') {
-        violations.push(`Role "${envelope.role}" is add-only (cannot ${ch.status}): ${ch.path}`);
+        rule(ch.path, `Role "${envelope.role}" is add-only (cannot ${ch.status}): ${ch.path}`, `${ch.path}：这个岗位只能新增文件，不能改或删已有的`);
       }
       const ext = path.extname(ch.path).toLowerCase();
       const base = path.basename(ch.path);
       if (rolePolicy.forbiddenExtensions?.includes(ext)) {
-        violations.push(`Forbidden file extension for role "${envelope.role}": ${ch.path}`);
+        rule(ch.path, `Forbidden file extension for role "${envelope.role}": ${ch.path}`, `${ch.path}：这个岗位不能交这种类型的文件`);
       }
       const extOk = !rolePolicy.allowedExtensions?.length || rolePolicy.allowedExtensions.includes(ext);
       const nameOk = rolePolicy.allowedExactNames?.includes(base) ?? false;
       if (!extOk && !nameOk) {
-        violations.push(`Disallowed file type for role "${envelope.role}": ${ch.path}`);
+        rule(ch.path, `Disallowed file type for role "${envelope.role}": ${ch.path}`, `${ch.path}：这个岗位不能交这种类型的文件`);
       }
     }
   }
 
   if (envelope.status === 'done' && policy.verifyMode === 'ci_lint_plus_local_attest') {
     if (envelope.localTestExitCode !== null && envelope.localTestExitCode !== 0) {
-      violations.push(`Local test exit code was non-zero: ${envelope.localTestExitCode}`);
+      violate(`Local test exit code was non-zero: ${envelope.localTestExitCode}`, '做的人自己跑测试没通过');
     }
   }
 
-  return { ok: violations.length === 0, trusted, violations, businessFiles: businessChanges.length };
+  // Only when nothing else is wrong can the AI be sent back to put it right by itself.
+  const fixable = trusted && rules > 0 && rules === violations.length;
+  return { ok: violations.length === 0, trusted, violations, reasons, businessFiles: businessChanges.length, fixable, ...(fixable ? { how: howToFix(broken, rolePolicy) } : {}) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
@@ -265,8 +289,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process
   if (!result.ok && result.trusted && process.argv.includes('--block-on-violation')) {
     // The current worker delivered a change the policy forbids. Failing here would leave the task
     // claimable and have it redone forever, so hand it over as blocked instead.
-    const reason = `改动不符合仓库规则，没有合并：${result.violations.slice(0, 3).join('; ')}。`;
-    fs.writeFileSync(envFile, JSON.stringify({ ...envelope, status: 'blocked', headline: reason.trim(), summary: `${reason}${envelope.summary ?? ''}` }, null, 2));
+    fs.writeFileSync(envFile, JSON.stringify(heldByRules(envelope, result), null, 2));
     process.exit(0);
   }
   process.exit(result.ok ? 0 : 1);

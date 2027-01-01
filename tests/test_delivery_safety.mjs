@@ -405,10 +405,10 @@ test('workflow: what is tested is this work together with what was merged before
   const testCommand = ['bash', '-c', '! { test -f feature.txt && test -f other.txt; }'];
   const r = await runWorkflow(t, { plan: TODO, policy: { testCommand }, others: { 'other.txt': 'x' } });
   assert.equal(inBranch(r, 'dev', 'feature.txt'), null);
-  assert.match(inBranch(r, 'dev', 'plan.md'), /阻塞.*重跑测试没通过/);
+  assert.match(inBranch(r, 'dev', 'plan.md'), /自动续做.*重跑测试没通过/);
 
   const clash = await runWorkflow(t, { plan: TODO, others: { 'feature.txt': 'theirs' } });
-  assert.match(inBranch(clash, 'dev', 'plan.md'), /阻塞.*冲突/);
+  assert.match(inBranch(clash, 'dev', 'plan.md'), /自动续做.*冲突/);
   assert.equal(inBranch(clash, 'dev', 'feature.txt'), 'theirs');
 });
 

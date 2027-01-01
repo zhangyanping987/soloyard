@@ -409,16 +409,13 @@ document.getElementById('clmStartBtn').onclick = () => {
   if (cli) triggerCliLoginStart(cli);
 };
 
-document.getElementById('clmBackSend').onclick = async () => {
+document.getElementById('clmBackSend').onclick = e => {
   showBoxError('clmError', '');
-  const res = await fetch(apiUrl('/api/config/adapter/login/callback', loginNode), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url: document.getElementById('clmBackUrl').value }),
-  }).then(async r => ({ ok: r.ok, data: await r.json() })).catch(() => ({ ok: false, data: {} }));
-  if (!res.ok) return showBoxError('clmError', res.data.error || '没交过去，再试一次');
-  document.getElementById('clmBackUrl').value = '';
-  showToast('交过去了，等它确认');
+  return withBusy(e.currentTarget, '正在交过去...', async () => {
+    await postJson(apiUrl('/api/config/adapter/login/callback', loginNode), { url: document.getElementById('clmBackUrl').value });
+    document.getElementById('clmBackUrl').value = '';
+    showToast('交过去了，等它确认');
+  }, 'clmError');
 };
 
 document.getElementById('clmCancelBtn').onclick = async () => {
@@ -571,7 +568,7 @@ async function loadGhQuota(node = realNode(state.activeNode), { force = false } 
 
 function ghQuotaChip(node) {
   const q = ghQuotas.get(node)?.data;
-  if (!q?.loggedIn) return '';
+  if (!q?.loggedIn || usesGithub() === false) return '';
   const left = q.actions?.remaining;
   const text = left !== undefined && left !== null ? `GitHub 剩 ${usd(left)}` : q.needPermission ? 'GitHub 额度' : '';
   return text && `<button type="button" class="sm" id="btnGhQuota" onclick="openGithubModal()">${esc(text)}</button>`;
@@ -661,12 +658,11 @@ async function deleteCustomCli(name, node = realNode(state.activeNode)) {
   const projects = node === realNode(state.activeNode) ? state.config?.projects : (state.fleet?.nodes ?? []).find(n => n.id === node)?.projects;
   const users = [...new Set((projects ?? []).flatMap(p => (p.roles ?? []).filter(x => x.cli === name).map(x => x.id)))];
   if (!await askConfirm(`删除 ${cliLabel(name)}？`, `只是不再用它，软件不会卸载。${users.length ? `用它的岗位 ${users.join('、')} 会接不了活，要换成别的工具。` : ''}`, { okText: '删除', danger: true })) return false;
-  try {
+  const done = await withBusy(document.querySelector('[data-acct-do="delete"]'), '正在删除...', async () => {
     setNodeDoctor(node, (await postJson(apiUrl(`/api/config/adapter?name=${encodeURIComponent(name)}`, node), undefined, 'DELETE')).doctor);
-  } catch (err) {
-    showBoxError('acctError', err.message);
-    return false;
-  }
+    return true;
+  }, 'acctError');
+  if (!done) return false;
   refreshAcctLists();
   showToast('已删除');
   return true;
@@ -709,13 +705,14 @@ document.getElementById('cliSmokeAll').onclick = async () => {
   }
 };
 
-document.getElementById('cliRescan').onclick = async () => {
-  showToast('正在重新检测...');
-  state.doctor = await fetch(apiUrl('/api/doctor?refresh=1')).then(r => r.json());
+document.getElementById('cliRescan').onclick = e => withBusy(e.currentTarget, '正在重新检测...', async () => {
+  const res = await fetch(apiUrl('/api/doctor?refresh=1'));
+  if (!res.ok) throw new Error('没检测成，再试一次');
+  state.doctor = await res.json();
   renderCliModalList();
   render();
   showToast('检测完了');
-};
+});
 
 document.getElementById('caSave').onclick = async () => {
   showBoxError('cliError', '');

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -168,4 +169,58 @@ test('all board scripts initialize in HTML order with the real control IDs', () 
   assert.equal(typeof ctx.AgentFleetUI.refresh, 'function');
   assert.equal(typeof ids.get('gbSave').onclick, 'function');
   assert.equal(typeof ids.get('btnNewTask').onclick, 'function');
+});
+
+// Another computer, answering with what it knew when it was asked; `hold` delays the answer.
+async function fakePeer(t, state) {
+  const server = http.createServer(async (req, res) => {
+    if (req.method === 'POST') state.paused = true;
+    const answer = JSON.stringify(req.method === 'POST' ? { ok: true } : { status: { pc: 'b', paused: state.paused }, tasks: state.tasks, config: { projects: [] } });
+    if (req.method === 'GET') { state.asked?.(); await state.hold; }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(answer);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+test('right after a change sent to another computer the overview shows the new state', async t => {
+  const state = { paused: false, tasks: [] };
+  const url = await fakePeer(t, state);
+  const dir = temporary(t);
+  const hub = await serve(t, new FleetRunner({ pc: 'a', dataDir: dir, projects: [], ui: { peers: [{ id: 'b', name: 'b', url, token: 'fixture' }] } }, { baseDir: dir }));
+  const paused = async (query = '') => (await (await fetch(`${hub}/api/fleet/overview${query}`)).json()).nodes.find(n => n.id === 'b').status.paused;
+  assert.equal(await paused(), false);
+
+  // A reading asked for before the change is still on its way.
+  let release;
+  state.hold = new Promise(resolve => { release = resolve; });
+  const asked = new Promise(resolve => { state.asked = resolve; });
+  const older = paused('?fresh=1');
+  await asked;
+  state.asked = null;
+  assert.equal((await fetch(`${hub}/api/node/b/api/control/pause`, { method: 'POST' })).status, 200);
+  const next = paused();
+  release();
+  assert.equal(await next, true);
+  await older;
+});
+
+test('a newer task list seen on another computer makes the main one read it once', async t => {
+  const state = { tasks: [{ repo: 'o/r', id: 1, status: 'todo', planAt: 200, readAt: 200 }] };
+  const url = await fakePeer(t, state);
+  const dir = temporary(t);
+  const runner = new FleetRunner({ pc: 'a', dataDir: dir, projects: [{ repo: 'o/r', roles: [] }], ui: { peers: [{ id: 'b', name: 'b', url, token: 'fixture' }] } }, { baseDir: dir });
+  runner.tasksCache = [{ repo: 'o/r', id: 1, status: 'todo', planAt: 100, readAt: 100 }];
+  const read = [];
+  runner.evaluateRepo = async repo => { read.push(repo); };
+  const hub = await serve(t, runner);
+  const look = () => fetch(`${hub}/api/fleet/overview?fresh=1`).then(r => r.json());
+  await look();
+  await look();
+  assert.deepEqual(read, ['o/r']);
+  state.tasks[0].planAt = 300;
+  await look();
+  assert.deepEqual(read, ['o/r', 'o/r']);
 });

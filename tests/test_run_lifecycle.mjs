@@ -331,7 +331,7 @@ test('the headline skips the introduction, and a merge conflict is recorded as b
   const text = plan([[1, 'A', '计划', '待做', '由 dev-1 做']]);
   assert.match(updatePlanRow(text, env).text, /已做.*加好了/);
   assert.doesNotMatch(updatePlanRow(text, env).text, /很长的说明/);
-  assert.match(updatePlanRow(text, markBlocked(env, '和别人刚合并的改动冲突，没有合并')).text, /阻塞.*改动冲突/);
+  assert.match(updatePlanRow(text, markBlocked(env, '和别人刚合并的改动冲突，没有合并')).text, /自动续做.*改动冲突/);
   const wf = fs.readFileSync(path.join(root, 'templates', 'merge-task.yml'), 'utf8');
   assert.match(wf, /--mark-blocked[\s\S]{0,200}conflict=true/);
 });

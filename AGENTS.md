@@ -4,7 +4,7 @@ Guidance for AI coding agents working on, operating, or extending **soloyard**.
 
 ## Architecture Invariants (Do Not Break)
 - **Zero external npm dependencies**: Pure Node.js ESM (`>= 18.15.0`). Do not add `node_modules` dependencies.
-- **Zero-trust relay (`relay/bell-relay.mjs`)**: Validates GitHub Webhook HMAC signatures, broadcasts `{ repo, sha, seq }`, and blind-forwards E2E-encrypted (`worker/lib/tunnel-crypto.mjs`, AES-256-GCM) `/rpc` ↔ `/rpc-reply` control tunnel frames using only in-memory `pendingRpcs`. Never store GitHub tokens, source code, plaintext payloads, or SSH keys on the relay.
+- **Zero-trust relay (`relay/bell-relay.mjs`)**: Validates GitHub Webhook HMAC signatures, broadcasts `{ repo, sha, seq }`, and blind-forwards E2E-encrypted (`worker/lib/tunnel-crypto.mjs`, AES-256-GCM) `/rpc` ↔ `/rpc-reply` control tunnel frames using only in-memory `pendingRpcs`. Never store GitHub tokens, source code, plaintext payloads, or SSH keys on the relay (code of self-kept projects only passes through encrypted).
 - **Sandboxed execution (`worker/lib/platform.mjs`)**: On Linux/WSL2, wrap all CLI and ACP subprocesses in `bwrap` (`--ro-bind / /`, writable task workdir and CLI state dirs only; single-socket read-only pass-through when `DBUS_SESSION_BUS_ADDRESS` points to a Unix socket under `/tmp/`; mask `~/.config` and `~/.local/share` with `--tmpfs` + explicit allowlists; permanently mask `keyrings`, `.ssh`, `.gnupg`, `.mozilla`, `.pki`, `.claude`, `.claude.json`, `.config/gh`, `.agent-fleet`, `.github-token`). Always pass `sanitizeEnv()`.
 - **Fail-closed boundaries**: management writes need the hub (worker nodes refuse them), a lead (`dispatchedBy: lead:<repo>`) only reaches its own repository, and `forceRelease` over MCP needs a `reason`. There is no built-in chat backend: the general manager and leads are ordinary sessions in any MCP client.
 - **One task per role**: a role owns one workspace, so `evaluateRepo` skips a role while `activeRuns` holds a run of it; the run stays there until its branch is pushed (`_executeTask` wraps `_runTask`).
@@ -18,7 +18,7 @@ Guidance for AI coding agents working on, operating, or extending **soloyard**.
 - **Generic ACP protocol (`worker/lib/acp-client.mjs`)**: Keep `clientCapabilities: {}` so file/shell tools execute strictly inside the sandboxed ACP server subprocess.
 
 ## Repository Map
-- `bin/agent-fleet.mjs`: Unified CLI (`init`, `up`, `run`, `ui`, `doctor`, `tasks`, `mcp`, `setup-agent`, `setup-relay`, `join`, `setup-repo`, `migrate`, `status`, `claim`, `logs`, `gc`, `upgrade`, `install`, `uninstall`).
+- `bin/agent-fleet.mjs`: Unified CLI (`init`, `up`, `run`, `ui`, `doctor`, `tasks`, `mcp`, `setup-agent`, `setup-relay`, `join`, `setup-repo`, `migrate`, `status`, `claim`, `logs`, `clone`, `gc`, `upgrade`, `install`, `uninstall`).
 - `worker/runner.mjs`: Core event-driven orchestrator (`FleetRunner`).
 - `worker/mcp-server.mjs`: Zero-dependency stdio MCP server exposing the `fleet_*` tools (incl. `fleet_memory`, `fleet_roles`, `fleet_cli_toggle`, `fleet_remove_project`, `fleet_ops`, `fleet_accounts`, `fleet_sync_projects`, `fleet_task_review` which also records chosen pictures).
 - `worker/lib/scheduler.mjs`: Pure, zero-I/O generic resource & task scheduler (`mergeResourceDemands`, `canFitResources`, `selectAvailableCli`, `evaluateTaskEligibility`, `rankNodesForTask`).
@@ -30,6 +30,7 @@ Guidance for AI coding agents working on, operating, or extending **soloyard**.
 - `worker/lib/tasks-cli.mjs`: Parses/appends `plan.md` task rows and dispatches via Git.
 - `worker/lib/platform.mjs`: Cross-platform paths, `bwrap` allowlist sandbox, `recommendSlotsForHardware`, process management, auto-start (`systemd --user`, `launchd`, Windows Startup VBScript).
 - `worker/lib/git-engine.mjs`: Async Git operations, mirrors, worktrees, spare-IP cache & fast failover, `refs/claims/*` CAS leases, push queue.
+- `worker/lib/code-store.mjs`, `code-link.mjs` & `worker/ui/store-routes.mjs`: projects kept on one of the user's own computers. Their address is `fleet://<store>/<owner>/<name>.git`; every Git command gets it mapped to this console's `/git/<store>/` with a key in the environment (`storeGitEnv`), and the console serves it (`git http-backend`, Git LFS) or hands it on, directly or in encrypted pieces through the relay. The key never appears in a GET answer, a workspace or a prompt. Always ask `runner.codeUrl(repo)` for a project's address; `null` means GitHub.
 - `worker/lib/github-auth.mjs`: `gh` device login, saved `.github-token`, `git credential fill` auto-detection, active token resolution for hub-to-peer sync.
 - `worker/adapters/`: 7 built-in CLI adapters (`codex`, `gemini`, `copilot`, `opencode`, `aider`, `doubao`, `agy`; Claude Code CLI execution adapter has been removed and `~/.claude` / `~/.claude.json` are permanently masked in `bwrap` `secretRels`) + declarative JSON loader.
 - `worker/lib/cli-auth.mjs`: Model CLI web/device/QR login, `0600` `.cli-env.json` API key store, and read-only `detectLocalCliAuth()` (returns `mtimeMs` & safe `accountLabel`; covers `agy`, `doubao`, `copilot`, `workbuddy`, etc.).

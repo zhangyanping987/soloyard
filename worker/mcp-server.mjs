@@ -112,7 +112,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'fleet_upsert_project',
-    description: 'Add or update a watched GitHub repository and its full role-to-CLI mappings. Pass roles: [] to enable observe-only / pure board HQ mode (no tasks claimed on this node).',
+    description: 'Add or update a watched project (its repository is on GitHub or kept on one of the computers in use) and its full role-to-CLI mappings. Pass roles: [] to enable observe-only / pure board HQ mode (no tasks claimed on this node).',
     inputSchema: {
       type: 'object',
       required: ['repo'],
@@ -193,6 +193,25 @@ export const MCP_TOOLS = [
         note: { type: 'string', description: 'What was checked, or (required for redo) what must change.' },
         selected: { type: 'array', items: { type: 'string' }, description: 'Pictures or files chosen from the delivered artifacts.' },
         reviewer: { type: 'string', description: 'Who reviewed it: "gm" or "lead:<owner/repo>".' },
+        branch: { type: 'string', description: "Optional branch. Omit to use the project's configured branch." },
+      },
+    },
+  },
+  {
+    name: 'fleet_task_edit',
+    description: 'Change a task nobody is working on: drop (it will not be done), restore (bring a dropped task back to todo), reassign (hand a todo or blocked task to another role) or unwait (stop it waiting for one task, e.g. a dropped one). Project leads only their own repository; ask the user before dropping their task.',
+    inputSchema: {
+      type: 'object',
+      required: ['repo', 'task', 'action', 'by'],
+      properties: {
+        repo: { type: 'string', description: 'Repository slug (owner/repo).' },
+        task: { type: 'integer', description: 'Numeric task ID.' },
+        action: { type: 'string', enum: ['drop', 'restore', 'reassign', 'unwait'] },
+        by: { type: 'string', description: 'Who does it: "gm" or "lead:<owner/repo>".' },
+        note: { type: 'string', description: 'For drop: why.' },
+        assignee: { type: 'string', description: 'For reassign: the role id to hand it to.' },
+        targetPc: { type: 'string', description: 'For reassign: the computer, when the task is pinned to one.' },
+        waitFor: { type: 'integer', description: 'For unwait: the task number to stop waiting for.' },
         branch: { type: 'string', description: "Optional branch. Omit to use the project's configured branch." },
       },
     },
@@ -344,6 +363,7 @@ export const MCP_TOOLS = [
         feedbackId: { type: 'string', description: 'With action feedback: also return its proposed patch. Required for feedback_reply.' },
         note: { type: 'string', description: 'feedback_reply: what was done, in plain words for the user. Marks the problem solved.' },
         limit: { type: 'integer', description: 'Max audit entries (default 100).' },
+        node: { type: 'string', description: 'Target node id for audit (default "local"; paired peers return sanitized summary).' },
         dryRun: { type: 'boolean', description: 'Dry-run mode for gc.' },
         maxAgeDays: { type: 'integer', description: 'Retention days for gc.' },
         maxRuns: { type: 'integer', description: 'Max runtime runs kept for gc.' },
@@ -517,6 +537,12 @@ export function createMcpHandler({
           body: { repo: args.repo, task: args.task, verdict: args.verdict, note: args.note ?? '', selected: args.selected ?? [], reviewer: args.reviewer, ...(args.branch ? { branch: args.branch } : {}) },
           timeoutMs: 45_000,
         });
+      case 'fleet_task_edit':
+        return await apiCall('local', '/api/tasks/edit', {
+          method: 'POST',
+          body: { repo: args.repo, task: args.task, action: args.action, by: args.by, note: args.note ?? '', assignee: args.assignee ?? '', targetPc: args.targetPc ?? '', ...(args.waitFor ? { waitFor: args.waitFor } : {}), ...(args.branch ? { branch: args.branch } : {}) },
+          timeoutMs: 45_000,
+        });
       case 'fleet_intervene':
         return await apiCall(args.node, '/api/control/intervene', {
           method: 'POST',
@@ -666,7 +692,9 @@ export function createMcpHandler({
         }
         if (act === 'audit') {
           const lim = Number.isFinite(Number(args.limit)) ? `?limit=${Math.max(1, Math.min(500, Math.floor(Number(args.limit))))}` : '';
-          return await apiCall('local', `/api/audit${lim}`);
+          const target = String(args.node ?? 'local').trim() || 'local';
+          if (target === 'local') return await apiCall('local', `/api/audit${lim}`);
+          return await apiCall(target, `/api/audit/summary${lim}`);
         }
         if (act === 'gc') {
           return await apiCall('local', '/api/control/gc', {

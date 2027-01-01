@@ -4,11 +4,36 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] 0.3.0-beta.1
+## [0.3.0-beta.2] - 2027-01-01
+
+### Added
+- **Windows interactive Scheduled Task auto-start**: `installAutoStart` on Windows now registers `SoloyardWorker` (`LogonType Interactive`) launching `node.exe` directly — avoiding antivirus removal of `.vbs` files and preserving desktop Credential Manager access — with automatic fallback to UTF-16 LE BOM `.vbs`.
+- **Smart Windows default `dataDir` & stale recovery alerts**: Initial config picks the largest non-system drive (e.g. `D:\soloyard-data`) when `C:` is tight (`< 20 GB`) and another drive has `>= 30 GB` and `>= 2x` more space. `runDoctor` now scans non-empty stale/large `.recovery-*` folders and surfaces `recovery_leftovers` without deleting user work.
+- **Independent review cooldown fallback setting**: Added `reviewPolicy.fallbackOnCooldown` (default `false`) under Settings → Review & Automation so primary reviewer quota/cooldown events can automatically try `fallbackClis` without dumping tasks to manual when alternates are also unavailable.
+- **Paired remote audit summary**: Added `GET /api/audit/summary` (Bearer/E2EE tunnel authenticated, scrubbed error messages, raw `detail`/`command`/`note` stripped) and `node` support on MCP `fleet_ops` (`action: "audit"`), while keeping `GET /api/audit` strictly loopback-only.
+- **Standardized public export script**: Added `npm run export-public` (`scripts/export-public.mjs`) to sync tracked files without `extensions/` or `.env*` and run `check`, `i18n-scan`, and `npm test` in an isolated temp copy.
+- **Projects without GitHub**: Code, task list, and pictures can now live on one of your own computers with hourly GitHub backup and clearer `store_offline` alerts reassuring that claimed tasks keep running.
+- **More resilient execution & task control**: Button-based task edits (`fleet_task_edit` / `/api/tasks/edit`), auto-recovery on conflict/wrong-path/test-fail/disconnect, waiting-ring deadlock detection, AI report prompt-injection neutralization, leftover-process killer with platform clock-jitter slack, and WorkBuddy quota detection.
+
+### Fixed
+- Remote peer alerts now prefix the peer name instead of saying "this machine" (`本机`/`这台电脑`) in Hub overview.
+- `local-merge.mjs` and `upgrade.mjs` now use retry-safe `removeTempDir()` for temp worktree cleanup on Windows.
+- `tests/store-node-fixture.mjs` now guards direct execution under `npm test` with no arguments.
+
+## [0.3.0-beta.1] - 2026-12-31
 
 Agent Fleet is now called **Soloyard**, and so is its command. The old command, folders (`~/.agent-fleet`, `.agent-fleet/`), settings and service names stay as they are, so nothing has to be moved.
 
+### Fixed
+- Words in an AI's report no longer steer the schedule: after the record starts, only a clause that is nothing but an order (`等 3`, `由 dev-2 做`, `节点: pc`, `需:…`…) counts, and reports are written with such clauses broken up.
+- Todo tasks that wait for each other are shown as a ring, listed once under “needs you” with a button to break it, and raised as an alert.
+- Usage limits reported in Chinese or as `HTTP 429` (WorkBuddy) count as quota, with the reset time they name; the task is not blocked and resumes by itself.
+- A “wait for #N” recommendation expires when #N finishes, and no longer hides stuck work.
+
 ### Added
+- Tasks nobody can take are solved from their own window: **Drop** (with a confirmation; can be brought back), **hand to another role** (only roles that can really take it are listed) and **stop waiting** for a dropped task. They show under “needs you”; removing or renaming a role that unfinished tasks name asks first. Also as `/api/tasks/edit` and the `fleet_task_edit` MCP tool.
+- **Fewer tasks waiting for you**: work that clashes with a newer change, touches files its role may not, or fails the tests before merging goes back to the AI with the reason (twice at most). The AI is told up front what it may change and carries on from its last round, clashes included. The reviewer sees what the merge computer tested. A tool that lost its connection is stopped after ten silent minutes and started again; one that just goes silent gets one more round before it waits for you. An unchanged old Grok Build (Cursor) start command is replaced by the current one, which shows progress and passes the chosen model on.
+- **Projects without GitHub**: code, task list and pictures can be kept on one of your own computers. Create a new project there (empty or from a folder), or move an existing one there and back in the project settings; all computers change over together, and GitHub stays an hourly backup. New command: `soloyard clone <project>`.
 - **Optional features with a button**: under AI tools → Plugins (and in the setup wizard), parts that are not in the main program can be installed, updated and removed. Source, exact version and risks are on screen before anything is downloaded, only the version this release names is accepted, a broken one never stops the program, and it stays switched off until you turn it on. The first one is the daily check-in.
 - **Ready-made setups**: the wizard starts with "one computer", "several on the same network", "several in different places" or "the main computer is often off", each with what it costs and what you need, or mix your own: how computers hear about work, and who merges it. The steps follow from the choice and it can be changed later from the settings.
 - **Free notices on the same network**: the main computer tells directly connected computers as soon as a project changes, so they start within seconds without a cloud server. Pairing on the network is one button that restarts by itself.
@@ -26,6 +51,19 @@ Agent Fleet is now called **Soloyard**, and so is its command. The old command, 
 - **Opt-in Explainable Auto Smart Routing (Experimental, default off)**: Added `autoRouting.enabled` (default `false`) and deterministic zero-I/O candidate scoring (`worker/lib/auto-router.mjs`) that respects explicit `task → role → project → cli` / native locks and quota-resumed tasks; deduplicates verified cross-machine account snapshots conservatively (minimum remaining quota, never summed); exposes read-only `GET /api/routing/preview` and `GET /api/routing/snapshots` (background sync currently covers HTTP(S) direct peers only).
 
 ### Changed
+- Buttons act the moment they are pressed: the card moves (or the button says “Pausing…”) at once; if it did not work, it goes back and what you typed is still there.
+- Buttons in the computers, AI tools, accounts and project windows say what they are doing and cannot be pressed twice. An open task window keeps up with its task without losing what you typed, a slow older answer no longer overwrites a newer one, and the main computer reads the others again as soon as a task changes.
+- Why something is not moving is said where you look: running tasks that wait for quota, a merge or an unreachable computer, and projects whose computers are all away or paused.
+- Cards, the list and the task window show when a task was sent out and finished, how long it took or has been running, and the steps in between.
+- Words follow where a project really is and who merges it: nothing about GitHub for projects kept on your own computers, and no sign-in reminder when no project needs GitHub.
+- The task panels, the dependency view and “Needs you” scroll inside themselves instead of making the page longer.
+- Programs a run leaves open in its working folder are closed when it ends. When something else holds the folder, the task says which programs, waits instead of being claimed over and over, and offers one button to close them and start.
+- Work set aside before a new round is pointed out to the AI that takes the same task again, and a claim that could not be given back while offline is given back later.
+- Every card says in one line why it is stuck, whose decision it waits for, or why it has not started yet: a task before it, a busy role, a computer that is off, a used-up quota, a missing role.
+- The page keeps its length however many tasks there are: columns and the list scroll by themselves and keep their place on updates; “Done” shows the latest eight first.
+- The board and recent activity no longer disagree: of several computers' readings of the task list the newest counts, runs and decisions show at once, and the main computer reads again as soon as another one knows more.
+- With a cloud server, the main computer also looks every 30 seconds at projects GitHub sends no notice for, and tells the others. Before, those could take up to five minutes to show or start.
+- Sending a task back changes the board at once. Sending it back twice is no longer an error: new words are added to the request. A task kept for “with me around” starts when you send it back yourself.
 - Recent activity no longer fills up with “can't reach GitHub”: while the line is down it is an alert at the top, and the full record keeps every case.
 - When a project's merge rules change while finished work is being tested, the main computer starts over with the new rules (or leaves it to the computer named now), and GitHub no longer merges it. Work whose old tests failed on GitHub is left for that computer too. Projects that merge on GitHub need `soloyard setup-repo . --force`.
 - What the AI said is read by the way its tool prints: tools asked for JSON give only their answer, tools that print words give the whole report. A tool's events, log lines, run data and the task's own text never count as an answer and never end up in the repository; examples, warnings and data in a report stay, also when the answer is nothing but data, with empty or nested fields.
@@ -76,6 +114,7 @@ Agent Fleet is now called **Soloyard**, and so is its command. The old command, 
 - **Uniform Probe Env Filtering & Sandboxing**: Enforced `sanitizeEnv()` and `wrapSandbox()` across built-in and declarative plugin identity/quota probes (`codex`, `agy`, `copilot`, and plugin probes) and isolated `role.cliHome` identity/quota/cooldown state using `resolveAccountScopeId` (`home:<hash>`), keeping config `accountId` separate from state `stateAccountId`.
 
 ### Fixed
+- A run was stopped as “the same error again and again” when the AI merely read files that mention errors. Only steps that really failed count now.
 - `install.sh` stopped half-way on a computer without Node.js; `install.ps1` said it was done when the download had failed.
 - No task starts in a project without a merge workflow, instead of being done again and again. Projects that merge in another way set `ownMerging: true`.
 - Work of a task that was given back is no longer refused because a branch of an earlier round is still there.

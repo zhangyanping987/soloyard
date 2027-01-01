@@ -2,10 +2,13 @@
 // the policy and the task list come from the target branch, and one push both merges and gives the task's claim back.
 import fs from 'node:fs';
 import path from 'node:path';
-import { evaluateMergeGate } from '../../templates/merge-gate.mjs';
+import os from 'node:os';
+import { evaluateMergeGate, heldByRules } from '../../templates/merge-gate.mjs';
 import { applyVerifyResult, claimIsFor, markBlocked, planRefusal, targetMoved, updatePlanRow } from '../../templates/merge-finish.mjs';
-import { ENVELOPE_FILENAME } from './envelope.mjs';
+import { ENVELOPE_FILENAME, withoutLocalPaths } from './envelope.mjs';
+import { scrubKeys } from './feedback.mjs';
 import { gitExecAsync, readClaim, runWithNetworkFallbackAsync, sshEnv } from './git-engine.mjs';
+import { removeTempDir } from './platform.mjs';
 
 const POLICY = '.agent-fleet/policy.json';
 const TASK_BRANCH = /^task\/\d+-e\d+$/;
@@ -24,12 +27,28 @@ export async function listFinishedWork(mirror, { url, sshKeyPath = null }) {
     .map(([, sha, branch]) => ({ branch, sha }));
 }
 
+// The end of what the tests printed, fit for the repository's history.
+function testTail(raw, folders) {
+  const text = withoutLocalPaths(scrubKeys(String(raw ?? '').replace(/\u001b\[[0-9;?]*[a-zA-Z]/g, '')), folders)
+    .replaceAll(os.homedir(), '~').replace(/(?:\/home\/|\/Users\/|[A-Za-z]:\\Users\\)[^\s/\\:]+/g, '~')
+    // Other code looks these up in commit messages.
+    .replace(/task\(/g, 'task (').replace(/\[run:/g, '[run ');
+  return text.split(/\r?\n|\r/).map(line => line.replace(/[\u0000-\u001f\u007f]/g, ' ').trimEnd()).filter(Boolean).slice(-8).join('\n').slice(-600);
+}
+
+// Kept with the merge, where the reviewer on another computer can read it (review-executor.mjs).
+export const TESTS_LINE = {
+  passed: '合并前测试：已跑过并通过',
+  skipped: '合并前测试：没有重跑（没配置测试命令，或设置为只看本地结果）',
+  outdated: '合并前测试：通过过一次，之后别人的改动先合并了，合在一起没有再测',
+};
+
 // `runTests({ dir, command })` answers { code, timedOut } or { cannot: 'why' } when this computer lacks what the tests need.
 // `mine()` says whether merging is still this computer's job, by the target branch as last fetched.
-// Resolves to { result, task, why }: merged | blocked | late | gone | cannot_test | again (nothing was written; start over
+// Resolves to { result, task, why }: merged | blocked | sent_back | late | gone | cannot_test | again (nothing was written; start over
 // with the project's new rules). Throws when GitHub is out of reach.
 export async function mergeFinishedWork({
-  mirror, url, target, branch, sha, workRoot, runTests, sshKeyPath = null, hmacSecret = '', id = Date.now(), onStep = () => {}, mine = () => true,
+  mirror, url, target, branch, sha, workRoot, runTests, sshKeyPath = null, hmacSecret = '', id = Date.now(), onStep = () => {}, mine = () => true, pc = '',
 }) {
   const at = { url, sshKeyPath };
   fs.mkdirSync(workRoot, { recursive: true });
@@ -48,7 +67,7 @@ export async function mergeFinishedWork({
     await git(mirror, 'worktree', 'add', '-q', '--detach', dir, rev);
     try { return await fn(dir); } finally {
       await git(mirror, 'worktree', 'remove', '--force', dir).catch(() => {});
-      fs.rmSync(dir, { recursive: true, force: true });
+      removeTempDir(dir);
       await git(mirror, 'worktree', 'prune').catch(() => {});
     }
   };
@@ -101,12 +120,10 @@ export async function mergeFinishedWork({
       .map(l => { const [st, file] = l.split('\t'); return { status: st[0], path: file }; });
     const diffBytes = await git(mirror, 'diff', `${base}...${sha}`).then(t => Buffer.byteLength(t), () => Infinity);
     const gate = evaluateMergeGate({ envelope, policy, currentClaim: first.claim, branchName: branch, changes, diffBytes, hmacSecret, targetBranch: target });
-    if (!gate.ok && !gate.trusted) return await late(gate.violations.slice(0, 3).join('; '));
-    if (!gate.ok) {
-      const why = `改动不符合仓库规则，没有合并：${gate.violations.slice(0, 3).join('; ')}`;
-      envelope = { ...envelope, status: 'blocked', headline: `${why}。`, summary: `${why}。${envelope.summary ?? ''}` };
-    }
+    if (!gate.ok && !gate.trusted) return await late(gate.reasons.slice(0, 3).join('；'));
+    if (!gate.ok) envelope = heldByRules(envelope, gate);
 
+    let proof = null; // { command, tail } of the last test run that passed
     // What gets tested is what would be merged: this work together with everything merged before it.
     const verify = async () => {
       if (!['done', 'partial'].includes(envelope.status)) return null;
@@ -117,7 +134,9 @@ export async function mergeFinishedWork({
         onStep('testing', task);
         const r = await runTests({ dir, command });
         if (r.cannot) return r;
-        return r.code === 0 ? { result: 'success', tests: 'passed' } : { result: r.timedOut ? 'cancelled' : 'failure' };
+        const tail = testTail(r.tail, [dir]);
+        if (r.code === 0) proof = { command: command.join(' '), tail };
+        return r.code === 0 ? { result: 'success', tests: 'passed' } : { result: r.timedOut ? 'cancelled' : 'failure', tail };
       });
       if (!out.cannot) envelope = applyVerifyResult(envelope, { ...out, policy, where: '合并前' });
       return out;
@@ -125,19 +144,28 @@ export async function mergeFinishedWork({
     const tested = await verify();
     if (tested?.cannot) return { result: 'cannot_test', task, why: tested.cannot };
 
+    const about = () => {
+      const line = TESTS_LINE[envelope.ciTests];
+      if (!line) return [];
+      const ran = envelope.ciTests === 'skipped' || !proof ? [] : [`命令：${testTail(proof.command, [])}`, ...(proof.tail ? ['输出末尾：', proof.tail] : [])];
+      return ['-m', [line, ...(pc ? [`电脑：${pc}`] : []), ...ran].join('\n')];
+    };
+
+    let sentBack = false;
     // Writes the task's row; `code` brings the work along. False when somebody else was faster, to be tried again.
     const write = async (clean, claimSha, kept = '') => inTree(base, async dir => {
       if (clean) {
         try {
-          await git(dir, 'merge', '-q', '--no-ff', clean, '-m', `Merge ${branch} (task #${task}) [auto-merge]`);
+          await git(dir, 'merge', '-q', '--no-ff', clean, '-m', `Merge ${branch} (task #${task}) [auto-merge]`, ...about());
         } catch { return 'conflict'; }
       }
       const planFile = path.join(dir, 'plan.md');
       const row = fs.existsSync(planFile) ? updatePlanRow(fs.readFileSync(planFile, 'utf8'), envelope) : { changed: false };
+      sentBack = Boolean(row.sentBack);
       if (row.changed) {
         fs.writeFileSync(planFile, row.text);
         await git(dir, 'add', 'plan.md');
-        await git(dir, 'commit', '-q', '-m', `docs(plan): mark task #${task} ${clean ? 'complete' : 'blocked'} [auto-merge]`);
+        await git(dir, 'commit', '-q', '-m', `docs(plan): ${row.sentBack ? `send task #${task} back` : `mark task #${task} ${clean ? 'complete' : 'blocked'}`} [auto-merge]`);
       }
       const refs = [...(clean || row.changed ? [`HEAD:refs/heads/${target}`] : []), ...(claimSha ? [`:${claimRef}`] : []), ...(kept ? [`${sha}:refs/heads/${kept}`] : [])];
       if (!refs.length) return true;
@@ -187,7 +215,7 @@ export async function mergeFinishedWork({
         // The copy goes in the same push: when that is refused, the rules may have changed and the work is still to be tested.
         if (await write('', held.sha, `blocked/${task}-${id}`) === true) {
           await dropBranch();
-          return { result: 'blocked', task, why: envelope.headline };
+          return sentBack ? { result: 'sent_back', task, why: envelope.retry.why } : { result: 'blocked', task, why: envelope.headline };
         }
       }
       await new Promise(r => setTimeout(r, 500 * attempt));

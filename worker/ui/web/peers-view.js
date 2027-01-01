@@ -98,6 +98,8 @@ function openRelayModal(initialTab = 'devices') {
   if (rmRevFail) rmRevFail.value = rp.onFailure ?? 'retry';
   const rmRevAuto = document.getElementById('rmReviewAutoRework');
   if (rmRevAuto) rmRevAuto.checked = rp.autoRework !== false;
+  const rmRevCoolFb = document.getElementById('rmReviewFallbackCooldown');
+  if (rmRevCoolFb) rmRevCoolFb.checked = rp.fallbackOnCooldown === true;
   const rmMaxRework = document.getElementById('rmReviewMaxRework');
   if (rmMaxRework) rmMaxRework.value = rp.maxRework ?? 2;
   const rmSecEn = document.getElementById('rmSecondaryEnabled');
@@ -125,7 +127,7 @@ function openRelayModal(initialTab = 'devices') {
     const autoSt = state.config?.autoStart;
     if (!autoSt) autoBox.innerHTML = '';
     else if (!autoSt.supported) autoBox.textContent = '开机自启：当前环境不支持';
-    else autoBox.innerHTML = `<span>开机自启：<b>${autoSt.enabled ? '已开启' : '未开启'}</b></span><button type="button" class="sm" onclick="toggleAutoStart(${!autoSt.enabled})">${autoSt.enabled ? '关闭' : '开启'}</button>`;
+    else autoBox.innerHTML = `<span>开机自启：<b>${autoSt.enabled ? '已开启' : '未开启'}</b></span><button type="button" class="sm" onclick="toggleAutoStart(${!autoSt.enabled}, this)">${autoSt.enabled ? '关闭' : '开启'}</button>`;
   }
   updateRelayModeUi();
   showMultiAccount();
@@ -221,12 +223,15 @@ async function showMultiAccount() {
 }
 
 document.getElementById('rmAdvice').onchange = async e => {
+  e.target.disabled = true;
   try {
     state.advice = await postJson('/api/advice/mode', { mode: e.target.value });
     showToast('已改好');
   } catch (err) {
     e.target.value = state.advice?.mode ?? 'suggest';
     showBoxError('rmError', err.message);
+  } finally {
+    e.target.disabled = false;
   }
 };
 
@@ -309,18 +314,12 @@ async function openUpgradeModal() {
   }
 }
 
-async function toggleAutoStart(enable) {
-  const res = await fetch(apiUrl('/api/control/autostart'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: enable ? 'enable' : 'disable' }),
-  }).then(async r => ({ ok: r.ok, data: await r.json() }));
-  if (!res.ok) {
-    showToast(res.data.error || '设置开机自启失败', 'bad');
-    return;
-  }
-  showToast(enable ? '以后开机会自动启动' : '以后开机不会自动启动');
-  await refresh();
+async function toggleAutoStart(enable, btn) {
+  await withBusy(btn, enable ? '正在开启...' : '正在关闭...', async () => {
+    await postJson(apiUrl('/api/control/autostart'), { action: enable ? 'enable' : 'disable' });
+    showToast(enable ? '以后开机会自动启动' : '以后开机不会自动启动');
+    await refresh();
+  });
 }
 
 async function restartService({ reload = true, message = '正在重启，好了会自动刷新...', targetNode = state.activeNode } = {}) {
@@ -504,7 +503,7 @@ async function renderPeersModal() {
     const syncProjBtn = hubProjectsCount > 0 && fn?.online
       ? `<button type="button" class="sm" data-sync-proj-peer="${esc(p.id)}">把项目加过去</button>`
       : '';
-    const syncGhBtn = state.localGithub?.loggedIn && fn?.online
+    const syncGhBtn = state.localGithub?.loggedIn && fn?.online && usesGithub() !== false
       ? `<button type="button" class="sm" data-sync-gh-peer="${esc(p.id)}">用这里的 GitHub 登录</button>`
       : '';
     const isRelay = String(p.url || '').startsWith('relay://');
@@ -561,6 +560,8 @@ async function renderPeersModal() {
         }).then(async r => ({ ok: r.ok, data: await r.json() }));
         if (!res.ok) return showBoxError('peersError', res.data.error || '同步失败');
         showToast(`${res.data.peerName || pid} 已用 @${res.data.username || ''} 登录 GitHub`);
+        await refresh();
+        await renderPeersModal();
       } catch (err) {
         showBoxError('peersError', err.message);
       } finally {
@@ -576,12 +577,13 @@ async function renderPeersModal() {
     btn.onclick = async () => {
       const pid = btn.dataset.delPeer;
       if (!await askConfirm(`移除 ${nodeName(pid)}？`, '这里不再显示它。那台电脑上的程序照常运行，要再连上得重新粘贴配对码。', { okText: '移除', danger: true })) return;
-      const res = await fetch(`/api/peers?id=${encodeURIComponent(pid)}`, { method: 'DELETE' }).catch(() => null);
-      if (!res?.ok) return showBoxError('peersError', '没移除成功，再试一次');
-      if (state.activeNode === pid) state.activeNode = 'local';
-      await refresh();
-      await renderPeersModal();
-      showToast(`已移除 ${pid}`);
+      await withBusy(btn, '正在移除...', async () => {
+        await postJson(`/api/peers?id=${encodeURIComponent(pid)}`, undefined, 'DELETE');
+        if (state.activeNode === pid) state.activeNode = 'local';
+        await refresh();
+        await renderPeersModal();
+        showToast(`已移除 ${pid}`);
+      }, 'peersError');
     };
   });
 }
@@ -594,17 +596,14 @@ async function openPeersModal() {
 
 const raRelayEnableEl = document.getElementById('raRelayEnableBtn');
 if (raRelayEnableEl) {
-  raRelayEnableEl.onclick = async () => {
+  raRelayEnableEl.onclick = () => {
     showBoxError('peersError', '');
-    const res = await fetch('/api/remote-access', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ relayOnly: true }),
-    }).then(async r => ({ ok: r.ok, data: await r.json() }));
-    if (!res.ok) return showBoxError('peersError', res.data.error || '生成失败');
-    await refresh();
-    await renderPeersModal();
-    showToast('配对码已生成');
+    return withBusy(raRelayEnableEl, '正在生成...', async () => {
+      await postJson('/api/remote-access', { relayOnly: true });
+      await refresh();
+      await renderPeersModal();
+      showToast('配对码已生成');
+    }, 'peersError');
   };
 }
 const raRelayRotateEl = document.getElementById('raRelayRotateBtn');
@@ -612,41 +611,36 @@ if (raRelayRotateEl) {
   raRelayRotateEl.onclick = async () => {
     if (!await askConfirm('换一个新的配对码？', '旧的马上失效，主电脑会断开，要在主电脑重新粘贴新的。', { okText: '换新的', danger: true })) return;
     showBoxError('peersError', '');
-    const res = await fetch('/api/remote-access', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ relayOnly: true, rotateToken: true }),
-    }).then(async r => ({ ok: r.ok, data: await r.json() }));
-    if (!res.ok) return showBoxError('peersError', res.data.error || '重置失败');
-    await renderPeersModal();
-    showToast('新的配对码已生成');
+    await withBusy(raRelayRotateEl, '正在换...', async () => {
+      await postJson('/api/remote-access', { relayOnly: true, rotateToken: true });
+      await renderPeersModal();
+      showToast('新的配对码已生成');
+    }, 'peersError');
   };
 }
 
-document.getElementById('raToggleBtn').onclick = async () => {
+document.getElementById('raToggleBtn').onclick = async e => {
   showBoxError('peersError', '');
   const enable = !state.localConfig?.remoteAccess?.enabled;
-  const res = await fetch('/api/remote-access', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ enabled: enable }),
-  }).then(async r => ({ ok: r.ok, data: await r.json() }));
-  if (!res.ok) return showBoxError('peersError', res.data.error || '设置失败');
-  await refresh();
+  const done = await withBusy(e.currentTarget, enable ? '正在开启...' : '正在关闭...', async () => {
+    await postJson('/api/remote-access', { enabled: enable });
+    await refresh();
+    return true;
+  }, 'peersError');
+  if (!done) return;
+  // Redrawn once the button is itself again, since the redraw writes its new words.
   await renderPeersModal();
   document.getElementById('raRestartBtn').style.display = 'inline-flex';
   showToast(enable ? '已打开，再点“重启生效”就能连了' : '已关闭，点“重启生效”');
 };
-document.getElementById('raRotateBtn').onclick = async () => {
+document.getElementById('raRotateBtn').onclick = async e => {
+  const btn = e.currentTarget;
   if (!await askConfirm('换一个新的配对码？', '旧的会失效，连过这台的电脑要重新粘贴新的。', { okText: '换新的', danger: true })) return;
-  const res = await fetch('/api/remote-access', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ enabled: true, rotateToken: true }),
-  }).then(async r => ({ ok: r.ok, data: await r.json() }));
-  if (!res.ok) return showBoxError('peersError', res.data.error || '重置失败');
-  await renderPeersModal();
-  showToast('新的配对码已生成，重启后生效');
+  await withBusy(btn, '正在换...', async () => {
+    await postJson('/api/remote-access', { enabled: true, rotateToken: true });
+    await renderPeersModal();
+    showToast('新的配对码已生成，重启后生效');
+  }, 'peersError');
 };
 document.getElementById('raRestartBtn').onclick = () => {
   document.getElementById('peersModal').close();
@@ -759,6 +753,7 @@ document.getElementById('rmSave').onclick = async () => {
         reviewer: document.getElementById('rmSecondaryReviewer')?.value || 'gm',
       },
       onFailure: document.getElementById('rmReviewOnFailure')?.value || 'retry',
+      fallbackOnCooldown: Boolean(document.getElementById('rmReviewFallbackCooldown')?.checked),
     },
     schedulePolicy: {
       mode: document.getElementById('rmScheduleMode')?.value || 'auto_parallel',
@@ -842,22 +837,26 @@ document.getElementById('umApply').onclick = async () => {
   }
 };
 
-document.getElementById('btnPause').onclick = async () => {
-  const btn = document.getElementById('btnPause');
-  const nextPause = !state.status?.paused;
-  btn.disabled = true;
+// Every pause button: the words change at once and the new state shows as soon as it is confirmed.
+async function setPaused(nodeId, paused) {
+  if (state.pausing.has(nodeId)) return;
+  state.pausing.set(nodeId, paused);
+  render();
   try {
-    const res = await fetch(apiUrl(nextPause ? '/api/control/pause' : '/api/control/resume'), { method: 'POST' })
-      .then(async r => ({ ok: r.ok, data: await r.json() }));
-    if (!res.ok) return showToast(res.data.error || '操作失败', 'bad');
-    showToast(nextPause ? '不再接新任务，正在做的会做完' : '恢复接活了');
-    await refresh();
+    await postJson(apiUrl(paused ? '/api/control/pause' : '/api/control/resume', nodeId), {});
+    const node = state.fleet?.nodes?.find(n => (nodeId === 'local' ? n.isLocal : n.id === nodeId));
+    if (node?.status) node.status.paused = paused;
+    if (state.activeNode === nodeId && state.status) state.status.paused = paused;
+    showToast(`${nodeName(nodeId)} ${paused ? '不再接新任务，正在做的会做完' : '恢复接活了'}`);
+    refresh();
   } catch (err) {
     showToast(err.message, 'bad');
   } finally {
-    btn.disabled = false;
+    state.pausing.delete(nodeId);
+    render();
   }
-};
+}
+document.getElementById('btnPause').onclick = () => setPaused(state.activeNode, !state.status?.paused);
 document.getElementById('btnPauseMenu').onclick = () => document.getElementById('btnPause').click();
 document.getElementById('btnResync').onclick = async () => {
   const btn = document.getElementById('btnResync');

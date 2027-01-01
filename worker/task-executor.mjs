@@ -10,7 +10,7 @@ import { loadCliEnv } from './lib/cli-auth.mjs';
 import { isGmRole } from './lib/ai-review.mjs';
 import { askPlanTask } from './lib/tasks-cli.mjs';
 import { MAX_QUESTIONS, QUESTION_FILE, questionsAsked, readQuestion } from './lib/questions.mjs';
-import { findSession, forgetSession, rememberSession, restoreWork } from './lib/sessions.mjs';
+import { findSession, forgetSession, rememberSession, restoreWork, unresolvedConflicts } from './lib/sessions.mjs';
 import { ENVELOPE_FILENAME, buildEnvelope, pickHeadline, signEnvelope, withoutLocalPaths } from './lib/envelope.mjs';
 import { scrubKeys } from './lib/feedback.mjs';
 import { withoutAiKeys } from './lib/plugins.mjs';
@@ -58,7 +58,7 @@ import { createProgressTracker } from './lib/run-progress.mjs';
 import { formatSkillsPrompt, loadReusableSkills, matchSkillsForTask } from './lib/skills.mjs';
 import { setupWorkspace } from './lib/project-setup.mjs';
 import { sandboxProblem, sanitizeEnv, spawnProcess, wrapSandbox } from './lib/platform.mjs';
-import { buildRolePrompt, buildSessionTitle, isLeadRole, withSessionTitle } from './lib/roles.mjs';
+import { buildRolePrompt, buildSessionTitle, isLeadRole, withSessionTitle, describeLimits } from './lib/roles.mjs';
 import { mergeResourceDemands } from './lib/scheduler.mjs';
 import { formatUtcIso, readJsonSafe, writeJsonAtomic } from './lib/state.mjs';
 import { readUsage } from './lib/stats.mjs';
@@ -117,7 +117,13 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
   let execEnv = null;
   let resumedArgs = null;
   let resumedPrompt = null;
+  let recovered = '';
   let activeTask = task;
+
+  // Kept for later when offline; see FleetRunner._giveBack.
+  const giveBack = sha => (runner._giveBack
+    ? runner._giveBack(project, task.id, sha, mirrorPath)
+    : releaseClaim(mirrorPath, task.id, { sshKeyPath: project.sshKeyPath, expectedSha: sha }).catch(() => {}));
 
   const releaseOwnUnusedClaim = async (sha, reasonEvent) => {
     if (!sha) return;
@@ -255,11 +261,25 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
       const safeRepo = project.repo.replace(/[^a-zA-Z0-9._-]/g, '_');
       workspaceDir = role.workspaceDir ?? path.join(runner.workspacesDir, `${safeRepo}-${role.id}`);
 
-      ({ baseSha } = await prepareRoleWorkspace(mirrorPath, workspaceDir, branchName, {
-        baseBranch: project.branch ?? 'dev',
-        lfsSkipSmudge: project.lfsSkipSmudge !== false,
-        sshKeyPath: project.sshKeyPath,
-      }));
+      // Work put aside is only pointed out to the task it came from.
+      const note = out => {
+        if (out.recoveredPath && new RegExp(`^task/${task.id}-e\\d+$`).test(out.previousBranch)) {
+          runner._rememberRecovered?.(project.repo, task.id, out.recoveredPath);
+        }
+      };
+      try {
+        const prepared = await prepareRoleWorkspace(mirrorPath, workspaceDir, branchName, {
+          baseBranch: project.branch ?? 'dev',
+          lfsSkipSmudge: project.lfsSkipSmudge !== false,
+          sshKeyPath: project.sshKeyPath,
+        });
+        note(prepared);
+        baseSha = prepared.baseSha;
+      } catch (err) {
+        note(err);
+        throw err;
+      }
+      recovered = runner._recoveredFor?.(project.repo, task.id) ?? '';
       ensureGitIdentity(workspaceDir);
       fs.rmSync(path.join(workspaceDir, QUESTION_FILE), { force: true });
       const bigFiles = largeFilesFor(readJsonSafe(path.join(workspaceDir, '.agent-fleet', 'policy.json'), {}), role.id);
@@ -268,7 +288,7 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
       runner.activeRuns.delete(runId);
       if (claimRes?.acquired) {
         // Nothing ran yet: hand the lease back instead of blocking the task until it expires.
-        try { await releaseClaim(mirrorPath, task.id, { sshKeyPath: project.sshKeyPath, expectedSha: claimRes.sha }); } catch { /* lease expires on its own */ }
+        await giveBack(claimRes.sha);
       }
       throw err;
     }
@@ -284,7 +304,19 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
   const guideFiles = guideCandidates.filter(f => fs.existsSync(path.join(workspaceDir, f)));
   const title = buildSessionTitle(project, activeTask);
   execEnv ??= buildTaskExecutionEnv({ runner, project, role, task: activeTask, adapter, workspaceDir });
-  const { account, env, extraEnv, sandboxOpts, effectiveCliHome, stateAccountId } = execEnv;
+  const { account, env, extraEnv, effectiveCliHome, stateAccountId } = execEnv;
+  const sandboxOpts = recovered ? { ...execEnv.sandboxOpts, readOnlyDirs: [recovered] } : execEnv.sandboxOpts;
+  // When the run itself had programs running: what it left open in its folder is closed afterwards.
+  const left = { dir: workspaceDir, repo: project.repo, task: task.id, windows: [] };
+  runner._leftovers?.set(runId, left);
+  const during = async work => {
+    const from = Date.now();
+    try {
+      return await work();
+    } finally {
+      left.windows.push([from, Date.now()]);
+    }
+  };
   const isIsolatedHomeScope = stateAccountId !== account.id;
   const homeChanged = autoRoute?.cliHome !== undefined && (effectiveCliHome || null) !== (autoRoute.cliHome || null);
   if (!isQuotaResume && autoRoute?.accountId && (account.id !== autoRoute.accountId || homeChanged)) {
@@ -298,7 +330,7 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
   let setup = { ok: true };
   if (!isQuotaResume && project.setupCommand?.length) {
     const holder = runner.activeRuns.get(runId) ?? {};
-    setup = await setupWorkspace({
+    setup = await during(() => setupWorkspace({
       dataDir: runner.dataDir, workspaceDir, command: project.setupCommand,
       run: ([cmd, ...args]) => {
         const w = wrapSandbox(cmd, args, sandboxOpts);
@@ -308,7 +340,7 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
           onSpawn: (_pid, stopFn) => { holder.kill = stopFn; },
         });
       },
-    }).catch(err => ({ ran: true, ok: false, output: err.message, tail: err.message }));
+    })).catch(err => ({ ran: true, ok: false, output: err.message, tail: err.message }));
     if (setup.ran) {
       fs.appendFileSync(logPath, `[开工前准备] ${project.setupCommand.join(' ')}：${setup.ok ? '好了' : '没跑成'}\n${scrubKeys(setup.output ?? '').slice(-20_000)}\n`);
       runner._writeAudit({ event: 'project_setup', repo: project.repo, task: activeTask.id, runId, ok: setup.ok });
@@ -323,12 +355,19 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
   const earlier = isQuotaResume ? null : findSession(runner.dataDir, taskKey, { role: role.id, cli: adapter.name, accountId: account.id });
   // Reuse files after reassignment, but never resume a session bound to a different model.
   let continued = isQuotaResume ? quotaWait.sessionId : (adapter.supportsResume && earlier?.model === model ? earlier?.sessionId ?? null : null);
-  const restored = !isQuotaResume && earlier ? restoreWork(workspaceDir, earlier, baseSha) : false;
+  const restored = !isQuotaResume && earlier ? restoreWork(workspaceDir, earlier, baseSha) : { restored: false, conflicts: [], kept: [] };
+  let limits = '';
+  try {
+    limits = describeLimits(JSON.parse(gitExec(workspaceDir, ['show', `${baseSha}:.agent-fleet/policy.json`])), role.id);
+  } catch { /* no rules on this project */ }
   const matchedSkills = isQuotaResume ? [] : matchSkillsForTask({
     skills: loadReusableSkills(runner.config, { baseDir: runner.baseDir }),
     role,
     task: activeTask,
   });
+  // A cloud bot cannot read a folder on this computer.
+  const setAside = recovered && adapter.protocol !== 'webhook'
+    ? `\n\n上一轮没交上来的改动在 ${recovered}，先看能不能接着用，能用的复制回来。那个文件夹只读，不改、不删。` : '';
   const prompt = inTheirLanguage(isQuotaResume ? resumedPrompt : withSessionTitle(title, buildRolePrompt({
     role,
     project,
@@ -339,11 +378,12 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
     cli: adapter.name,
     intervention,
     unattended: true,
-    resumed: { session: Boolean(continued), files: restored },
+    resumed: { session: Boolean(continued), files: restored.restored, conflicts: restored.conflicts, kept: restored.kept, sha: earlier?.from ?? earlier?.sha },
+    limits,
     memory: memoryPrompt(runner._readMemory(workspaceDir)),
     skills: formatSkillsPrompt(matchedSkills),
     setupFailed: setup.ok ? '' : `${project.setupCommand.join(' ')}\n${scrubKeys(setup.tail)}`,
-  })), runner.config);
+  })) + setAside, runner.config);
 
   const permissionMode = runner.config.permissionModes?.[adapter.name];
   const newSession = async () => {
@@ -572,7 +612,7 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
   let errClass = null;
   const triedModels = [];
   try {
-    result = await execOnce(model, built, wrapped);
+    result = await during(() => execOnce(model, built, wrapped));
     combined = `${result.stdout}\n${result.stderr}`;
     touchedFiles = getTouchedFiles(workspaceDir, baseSha, { strict: true });
     errClass = adapter.classifyError(combined, result.code, { madeChanges: touchedFiles.length > 0 });
@@ -607,7 +647,7 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
         modelSource = 'runtime_fallback';
         runMeta.model = backupModel;
         runMeta.modelSource = 'runtime_fallback';
-        result = await execOnce(backupModel);
+        result = await during(() => execOnce(backupModel));
         combined = `${result.stdout}\n${result.stderr}`;
         touchedFiles = getTouchedFiles(workspaceDir, baseSha, { strict: true });
         errClass = adapter.classifyError(combined, result.code, { madeChanges: touchedFiles.length > 0 });
@@ -921,6 +961,22 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
   const lostSession = !isQuotaResume && Boolean(continued) && errClass.kind === 'unknown' && Date.now() - Date.parse(startedAt) < 60_000;
   const didNothing = result.code === 0 && errClass.kind === 'ok' && !question && touchedFiles.length === 0 && !String(parsedOut.summary ?? '').trim();
   if (runMeta.preempted) status = 'aborted';
+  else if (['connection_lost', 'no_progress'].includes(runMeta.guardTripped?.code) && !question) {
+    // The tool hung or lost its own service, often with the work already in the files: it starts again with files and
+    // conversation kept. A silent tool gets one more round, a lost line two; both count towards the same limit.
+    const lostLine = runMeta.guardTripped.code === 'connection_lost';
+    const again = transientFails < (lostLine ? MAX_TRANSIENT_RETRIES : 1);
+    const name = adapter.displayName || adapter.name;
+    const what = lostLine ? `${name} 连不上它自己的服务` : `${name} ${runMeta.guardTripped.minutes} 分钟没有动静`;
+    status = again ? 'env_error' : 'blocked';
+    const conclusion = again ? (lostLine ? `${what}，过一会儿接着做` : `${what}，接着上次的再做一次`)
+      : lostLine ? `${what}，试了 ${transientFails + 1} 次` : `${what}，做了 ${transientFails + 1} 次都这样`;
+    errClass = { kind: lostLine ? 'network_error' : 'stalled', retryable: lostLine, cooldownMs: lostLine ? 2 * 60_000 : 0, conclusion, action: again ? '不用管，它会接着做' : runMeta.guardTripped.action };
+    if (again) {
+      runner._transientFails.set(taskKey, transientFails + 1);
+      if (lostLine) runner._coolDown(adapter.name, errClass);
+    } else runner._transientFails.delete(taskKey);
+  }
   else if (runMeta.guardTripped) {
     status = 'blocked';
     errClass.conclusion = runMeta.guardTripped.conclusion;
@@ -977,6 +1033,18 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
     runner.accountManager.recordRunUsage(adapter.name, account.id, { ok: true, outputText: combined, stateAccountId });
   }
 
+  // Conflict markers left in place are not finished work: it goes round again, like a run that did nothing.
+  const clashing = unresolvedConflicts(workspaceDir, restored.conflicts);
+  if (clashing.length && status === 'done' && !question) {
+    const again = transientFails < MAX_TRANSIENT_RETRIES;
+    status = again ? 'env_error' : 'blocked';
+    const why = `和别人刚合并的改动还没合好（${clashing.slice(0, 3).join('、')} 里留着冲突标记）`;
+    errClass.conclusion = again ? `${why}，会重新做` : `${why}，做了 ${transientFails + 1} 次都这样`;
+    errClass.action = again ? '不用管，它会接着做' : '换一个 AI 做';
+    if (again) runner._transientFails.set(taskKey, transientFails + 1);
+    else runner._transientFails.delete(taskKey);
+  }
+
   let heldBack = false;
   if (['done', 'blocked'].includes(status)) {
     const held = dropWorkflowEdits(workspaceDir, baseSha);
@@ -1017,12 +1085,12 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
   if (status === 'done' && Array.isArray(testCmd) && testCmd.length > 0) {
     // The tests are the project's own code, changed by the AI just now: same isolation as the AI.
     const test = wrapSandbox(testCmd[0], testCmd.slice(1), sandboxOpts);
-    const tRes = await holdLease(() => spawnProcess(test.cmd, test.args, {
+    const tRes = await holdLease(() => during(() => spawnProcess(test.cmd, test.args, {
       cwd: workspaceDir,
       env: withoutAiKeys(env, extraEnv),
       timeoutMs: 15 * 60_000,
       onSpawn: (_pid, stopFn) => { runMeta.kill = stopFn; },
-    }));
+    })));
     localTestExitCode = tRes.code;
     if (runMeta.preempted) status = 'aborted';
     else if (tRes.code !== 0) status = 'blocked';
@@ -1047,7 +1115,7 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
     localTestExitCode,
     headline: scrubKeys(((question || result.timedOut || runMeta.guardTripped) && errClass.conclusion)
       || (!lfsCheck.ok && `图片没按大文件存，先没合并（${lfsCheck.error ? 'Git LFS 用不了，点“补上基础工具”' : `${lfsCheck.untracked.length} 张不在 .gitattributes 的 lfs 规则里`}）`)
-      || ((status === 'env_error' || heldBack) && errClass.conclusion)
+      || ((status === 'env_error' || heldBack || clashing.length) && errClass.conclusion)
       || pickHeadline(said, { preferTail: status === 'blocked' })
       || (errClass.conclusion ?? '')),
     summary: said || scrubKeys(errClass.conclusion),
@@ -1088,7 +1156,7 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
       try { commitWork(); } catch { /* the conversation can still go on */ }
     }
     // A replacement may already own this ref, even with the same epoch.
-    try { await releaseClaim(mirrorPath, task.id, { sshKeyPath: project.sshKeyPath, expectedSha: claimRes.sha }); } catch { /* replaced or offline */ }
+    await giveBack(claimRes.sha);
     if (isQuotaResume && status === 'asked') {
       finishQuotaWait(runner.dataDir, quotaWait);
     }
@@ -1125,11 +1193,13 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
     const sha = gitExec(workspaceDir, ['rev-parse', 'HEAD']).trim();
     rememberSession(runner.dataDir, taskKey, {
       role: role.id, cli: adapter.name, accountId: account.id, model, sessionId: lastSession, runId, sha: sha === baseSha ? null : sha,
+      ...(clashing.length ? { conflicts: clashing, from: earlier?.from ?? earlier?.sha } : {}),
     });
   } else if (status !== 'aborted') {
     forgetSession(runner.dataDir, taskKey);
   }
 
+  if (['done', 'blocked'].includes(status)) runner._forgetRecovered?.(project.repo, task.id);
   await runHooks(runner.config.hooks, 'afterRun', { envelope }, { baseDir: runner.baseDir });
   runner._writeAudit({ event: 'run_end', repo: project.repo, task: task.id, role: role.id, cli: adapter.name, runId, status, title, finishedAt: envelope.finishedAt, ...(usage ? { usage } : {}), ...(status === 'env_error' ? { error: errClass.conclusion } : {}) });
   if (!['env_error', 'aborted', 'asked'].includes(status)) {

@@ -10,6 +10,7 @@ import { reviewPlanTask } from './lib/tasks-cli.mjs';
 import { buildAnswerPrompt, resolveAnswer } from './lib/questions.mjs';
 import { ENVELOPE_FILENAME, formatEvidenceForReview } from './lib/envelope.mjs';
 import { formatSkillsPrompt, loadReusableSkills, matchSkillsForTask } from './lib/skills.mjs';
+import { TESTS_LINE } from './lib/local-merge.mjs';
 import { gitExec, prepareRoleWorkspace, pullPictures, releaseClaim, retryOffline, tryClaim } from './lib/git-engine.mjs';
 import { runHooks } from './lib/hooks.mjs';
 import { resolveEffort, resolveModelPolicy } from './lib/model-policy.mjs';
@@ -39,6 +40,32 @@ function toolNotReady({ conclusion, cooldownMs = 0 }) {
   return Object.assign(new Error(cooldownMs > 0 ? `${conclusion}，恢复后会自动再验` : conclusion), { toolNotReady: true, retryMs: cooldownMs });
 }
 
+// The handover file is taken out again when the work is merged, so it is read from the task's own latest commit.
+export function deliveredEnvelope(dir, commit) {
+  if (commit) {
+    try { return JSON.parse(gitExec(dir, ['show', `${commit}:${ENVELOPE_FILENAME}`])); } catch { /* an older kind of delivery */ }
+  }
+  return readJsonSafe(path.join(dir, ENVELOPE_FILENAME), null);
+}
+
+// What the merge computer wrote about its tests. Only the merge commits on the branch itself are believed: whatever an AI
+// writes in its own commits comes in on the side. And only the merge that brought in the latest round counts.
+export function mergeTests(dir, taskId, commit) {
+  if (!commit) return null;
+  try {
+    const log = gitExec(dir, ['log', '--first-parent', '-F', `--grep=(task #${Number(taskId)}) [auto-merge]`, '-n', '5', '--format=%H%x00%B%x01']);
+    const subject = new RegExp(`^Merge task/${Number(taskId)}-e\\d+ \\(task #${Number(taskId)}\\) \\[auto-merge\\]$`);
+    const found = log.split('\x01').map(e => e.trim().split('\x00')).find(([, message]) => subject.test(String(message).split('\n')[0]));
+    if (!found) return null;
+    const [sha, message] = found;
+    gitExec(dir, ['merge-base', '--is-ancestor', commit, `${sha}^2`]);
+    const [, ...rest] = message.trim().split('\n');
+    const text = rest.join('\n').trim();
+    const tests = Object.keys(TESTS_LINE).find(k => text.startsWith(TESTS_LINE[k]));
+    return tests ? { tests, text } : null;
+  } catch { return null; }
+}
+
 export async function runReview(runner, project, role, level, task, source, mirrorPath, { adapter }, runId) {
   const reviewPolicy = { ...(runner.config?.reviewPolicy ?? {}), ...(project?.reviewPolicy ?? {}) };
   const git = { sshKeyPath: project.sshKeyPath };
@@ -65,8 +92,9 @@ export async function runReview(runner, project, role, level, task, source, mirr
     const title = buildSessionTitle(project, { ...task, title: `${task.question ? '回答' : '验收'} ${task.title}` });
     const runDir = path.join(runner.runtimeDir, runId);
     fs.mkdirSync(runDir, { recursive: true });
-    const envObj = asked ? null : readJsonSafe(path.join(workspaceDir, ENVELOPE_FILENAME), null);
+    const envObj = asked ? null : deliveredEnvelope(workspaceDir, commits[0]);
     const evidence = asked ? '' : formatEvidenceForReview(envObj?.evidence);
+    const merged = asked ? null : mergeTests(workspaceDir, task.id, commits[0]);
     const matchedSkills = asked ? [] : matchSkillsForTask({
       skills: loadReusableSkills(runner.config, { baseDir: runner.baseDir }),
       role,
@@ -93,20 +121,23 @@ export async function runReview(runner, project, role, level, task, source, mirr
       // A previous answer (or one checked into the repository) is never a verdict.
       fs.rmSync(answerFile, { force: true });
       try {
+        const left = { dir: workspaceDir, repo: project.repo, task: task.id, windows: [] };
+        runner._leftovers?.set(runId, left);
+        const from = Date.now();
         const { res } = await launchCli(selected, bin, {
           prompt: withSessionTitle(title, (asked ? buildAnswerPrompt : buildReviewPrompt)({
             level, project, task, commits, stat, pictures,
             specPath: specFile && has(specFile) ? specFile : null,
             guideFiles: ['AGENTS.md', 'CLAUDE.md', 'docs/lead.md'].filter(has),
             cli, pc: runner.config.pc, memory: memoryPrompt(memory), canRemember: Boolean(memory?.enabled),
-            ...(asked ? {} : { evidence, skills }),
+            ...(asked ? {} : { evidence, skills, merged }),
           })),
           title, workdir: workspaceDir, timeoutMs: 20 * 60_000, config: runner.config, dataDir: runner.dataDir, model, effort,
           accountId: account.id, cliHome: (sameCli && role.cliHome) || account.cliHome || null, accountsRoot: account.accountsRoot,
           permissionMode: runner.config.permissionModes?.[cli], sshKeyPath: project.sshKeyPath,
           onSpawn: (_pid, stop) => { if (run) run.kill = stop; },
           onOutput: chunk => fs.appendFileSync(path.join(runDir, 'output.log'), chunk),
-        });
+        }).finally(() => left.windows.push([from, Date.now()]));
         const answer = res.code === 0 && fs.lstatSync(answerFile, { throwIfNoEntry: false })?.isFile()
           ? readJsonSafe(answerFile) : null;
         decision = (asked ? resolveAnswer : resolveReview)(answer, {
@@ -139,10 +170,15 @@ export async function runReview(runner, project, role, level, task, source, mirr
     const primary = availableReviewer(runner, role, [adapter.name], runId);
     if (!primary) throw toolNotReady({ conclusion: '验收工具目前不可用，请检查工具设置' });
     const mayFallback = await attempt(primary);
-    if (!decision && mayFallback && reviewPolicy.onFailure === 'fallback_ai') {
+    const wantFallback = reviewPolicy.onFailure === 'fallback_ai'
+      || (reviewPolicy.fallbackOnCooldown === true && Boolean(notReady));
+    if (!decision && mayFallback && wantFallback) {
       const names = (role.fallbackClis ?? []).filter(n => n !== adapter.name);
       const alternate = availableReviewer(runner, role, names, runId);
-      if (alternate) await attempt(alternate, true);
+      if (alternate) {
+        notReady = null;
+        await attempt(alternate, true);
+      }
     }
     if (!decision) {
       if (['manual', 'fallback_ai'].includes(reviewPolicy.onFailure)) {

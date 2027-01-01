@@ -22,7 +22,7 @@ export class BranchPollTrigger {
     try {
       const tip = await this.readTip(project);
       if (!tip || this.stopped || this.tips.get(key) === tip) return;
-      await this.onChange?.({ repo: project.repo, sha: tip, seq: 0 });
+      await this.onChange?.({ repo: project.repo, sha: tip, before: this.tips.get(key) ?? null, seq: 0 });
       this.tips.set(key, tip); // only now: a check that failed is repeated the next time
     } catch { /* offline: next time */ }
   }

@@ -73,6 +73,7 @@ function renderDeps(el, hits) {
   const repos = [...new Set(state.tasks.map(t => t.repo))].filter(r => state.repo === 'ALL' || r === state.repo);
   const [pickRepo, pickId] = String(state.depPick ?? '').split('#');
   const had = new Map([...el.querySelectorAll('[data-dep-repo]')].map(b => [b.dataset.depRepo, b.querySelector('.dep-scroll')?.scrollLeft ?? 0]));
+  const top = el.scrollTop;
   el.className = 'deps';
   el.innerHTML = repos.length ? '' : '<div class="empty-state"><div>暂无任务</div></div>';
   for (const repo of repos) {
@@ -91,6 +92,7 @@ function renderDeps(el, hits) {
     const scroll = box.querySelector('.dep-scroll');
     if (scroll) scroll.scrollLeft = had.has(repo) ? had.get(repo) : (scroll.scrollWidth - scroll.clientWidth) / 2;
   }
+  el.scrollTop = top;
 }
 
 function openStatsModal() {
@@ -140,7 +142,7 @@ function noteInbox(mine) {
   inboxTold = new Set([...(inboxTold ?? []), ...keys.keys()]);
   if (fresh.length && document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
     const { t, need } = fresh[0][1];
-    const what = { answer: 'AI 有事问你', decide: '有件事要你定', stuck: '有任务卡住了', accept: '有任务做完了，等你验收' }[need];
+    const what = { answer: 'AI 有事问你', decide: '有件事要你定', stuck: '有任务卡住了', held: '有任务开不了工', nobody: '有任务没人能接', deadwait: '有任务一直等不到', loop: '有任务互相在等', accept: '有任务做完了，等你验收' }[need];
     try {
       const n = new Notification(fresh.length > 1 ? `有 ${fresh.length} 件事要你处理` : what, { body: `${projectDisplayLabel(t.repo)} #${t.id} ${t.title}`, tag: 'agent-fleet' });
       n.onclick = () => { window.focus(); openTask(t.repo, t.id); n.close(); };
@@ -148,8 +150,9 @@ function noteInbox(mine) {
   }
   return new Set([...keys.keys()].filter(k => !inboxSeen.has(k)));
 }
+const needOf = t => FleetPlain.needsYou(t, hasReviewer(t), t.status === 'todo' ? taskWhy(t) : null);
 function seenInbox(t) {
-  const k = inboxKey(t, FleetPlain.needsYou(t, hasReviewer(t)));
+  const k = inboxKey(t, needOf(t));
   if (!inboxSeen || inboxSeen.has(k)) return;
   inboxSeen.add(k);
   try { localStorage.setItem('af_seen', JSON.stringify([...inboxSeen].slice(-300))); } catch { /* private window */ }
@@ -159,11 +162,11 @@ function seenInbox(t) {
 // Everything that waits for the person, on top of the page, so nobody has to hunt through the board for it.
 function renderInbox() {
   const el = document.getElementById('inbox');
-  const rank = { answer: 0, decide: 1, stuck: 2, accept: 3 };
+  const rank = { held: 0, answer: 1, decide: 2, stuck: 3, nobody: 3, deadwait: 3, loop: 3, accept: 4 };
   const mine = state.tasks.filter(t => state.repo === 'ALL' || t.repo === state.repo)
-    .map(t => ({ t, need: FleetPlain.needsYou(t, hasReviewer(t)) }))
-    // Waiting for another task is nothing to act on.
-    .filter(x => x.need && adviceFor(x.t)?.result?.action !== 'wait')
+    .map(t => ({ t, need: needOf(t) }))
+    // Waiting for another task is nothing to act on, as long as that wait still stands.
+    .filter(x => x.need && !(adviceFor(x.t)?.result?.action === 'wait' && waitStands(x.t)))
     .sort((a, b) => rank[a.need] - rank[b.need]);
   document.title = `${mine.length ? `(${mine.length}) ` : ''}Soloyard 控制台`;
   const unseen = noteInbox(mine);
@@ -171,10 +174,10 @@ function renderInbox() {
   if (!mine.length) { el.innerHTML = ''; return; }
   const LIMIT = 4;
   const row = ({ t, need }) => {
-    const [tag, cls, go] = { answer: ['等你回答', 'warn', '自己写'], decide: ['要你定', 'warn', '去决定'], stuck: ['卡住了', 'bad', '看原因'], accept: ['等你验收', '', '去验收'] }[need];
+    const [tag, cls, go] = { answer: ['等你回答', 'warn', '自己写'], decide: ['要你定', 'warn', '去决定'], stuck: ['卡住了', 'bad', '看原因'], held: ['开不了工', 'bad', '看原因'], nobody: ['没人能接', 'bad', '去解决'], deadwait: ['一直等不到', 'bad', '去解决'], loop: ['互相在等', 'bad', '去解决'], accept: ['等你验收', '', '去验收'] }[need];
     const why = need === 'answer' ? t.question.text
       : need === 'decide' ? FleetPlain.askReason(t.note)
-        : need === 'stuck' ? (FleetPlain.noteLines(t.note, { roles: projectRoles(t.repo), cliName: cliLabel }).pop() ?? '') : '做完了，看一眼行不行';
+        : need === 'stuck' ? taskWhy(t).text.replace(/^卡住原因：/, '') : ['held', 'nobody', 'deadwait', 'loop'].includes(need) ? taskWhy(t).text : '做完了，看一眼行不行';
     const adv = adviceFor(t);
     const advice = adv?.state === 'ready' ? adv : null;
     const picks = need === 'answer' ? t.question.options.slice(0, 4) : [];
@@ -183,12 +186,15 @@ function renderInbox() {
       (advice ? `<div class="inbox-why"><b>主控 AI：</b>${esc(advice.result.cause)}</div>` : why ? `<div class="inbox-why">${esc(why)}</div>` : '') +
       (adv?.state === 'checking' ? '<div class="hint">主控 AI 正在看…</div>' : '') + `</div><div class="inbox-actions">` +
       (advice?.label ? `<button type="button" class="primary" ${id} data-inbox-advice="1" title="${esc(advice.result.note || '')}">按推荐解决：${esc(advice.label)}</button>` : '') +
+      (need === 'held' ? `<button type="button" class="primary" ${id} data-inbox-close="1">关掉它们并开工</button>` : '') +
       picks.map(o => `<button type="button" ${id} data-inbox-answer="${esc(o)}">${esc(o)}</button>`).join('') +
-      `<button type="button" class="${picks.length || advice?.label ? '' : 'primary'}" ${id}>${picks.length || need !== 'answer' ? go : '去回答'}</button></div></div>`;
+      `<button type="button" class="${picks.length || advice?.label || need === 'held' ? '' : 'primary'}" ${id}>${picks.length || need !== 'answer' ? go : '去回答'}</button></div></div>`;
   };
   const shown = state.inboxAll ? mine : mine.slice(0, LIMIT);
-  el.innerHTML = `<h2>要你处理 <span class="col-count">${mine.length}</span>${canAskNotify() ? ' <button type="button" class="link-btn hint" id="inboxNotify">有新的弹出来提醒我</button>' : ''}</h2>${shown.map(row).join('')}` +
+  const at = el.querySelector('.inbox-rows')?.scrollTop ?? 0;
+  el.innerHTML = `<h2>要你处理 <span class="col-count">${mine.length}</span>${canAskNotify() ? ' <button type="button" class="link-btn hint" id="inboxNotify">有新的弹出来提醒我</button>' : ''}</h2><div class="inbox-rows">${shown.map(row).join('')}</div>` +
     (mine.length > LIMIT ? `<button type="button" class="link-btn hint" id="inboxMore">${state.inboxAll ? '收起' : `还有 ${mine.length - LIMIT} 件，全部显示`}</button>` : '');
+  el.querySelector('.inbox-rows').scrollTop = at;
   el.querySelector('#inboxNotify')?.addEventListener('click', async () => {
     const got = await Notification.requestPermission();
     showToast(got === 'granted' ? '好了，这个网页开着时，有要你处理的会弹出来' : '浏览器没同意，可以在地址栏左边的网站设置里打开', got === 'granted' ? 'ok' : 'warn');
@@ -199,11 +205,19 @@ function renderInbox() {
     btn.onclick = () => {
       const t = state.tasks.find(x => x.repo === btn.dataset.inboxRepo && x.id === Number(btn.dataset.inboxTask));
       if (!t) return;
-      if (btn.dataset.inboxAdvice) adviceCall('/api/advice/apply', t, btn);
-      else if (btn.dataset.inboxAnswer) submitReview(t, { verdict: 'answer', note: btn.dataset.inboxAnswer }, btn, [...btn.parentElement.children]);
+      if (btn.dataset.inboxClose) closeHolders(t, btn);
+      else if (btn.dataset.inboxAdvice) adviceCall('/api/advice/apply', t, btn);
+      else if (btn.dataset.inboxAnswer) submitReview(t, { verdict: 'answer', note: btn.dataset.inboxAnswer }, {});
       else openTask(t.repo, t.id);
     };
   });
+}
+
+// Same rule as knownAdvice: asked to be there in person, or not started and something it names is unfinished.
+function waitStands(t) {
+  if (t.inPerson) return true;
+  if (/执行[：:]|(?:开始|完成) \d{4}-/.test(t.note ?? '')) return false;
+  return (t.waits ?? []).some(id => state.tasks.some(x => x.repo === t.repo && x.id === id && !(t.waitsAccepted?.includes(id) ? ['done'] : ['done', 'review']).includes(x.status)));
 }
 
 // What the AI on the main computer recommends. Advice about an earlier state of the task is not shown.
@@ -231,17 +245,19 @@ function watchAdvice() {
 }
 
 async function adviceCall(path, t, btn) {
+  if (path.endsWith('/apply')) {
+    const action = adviceFor(t)?.result?.action;
+    return decide(t, action === 'accept' ? 'done' : 'todo', async () => {
+      state.advice = await postJson(path, { repo: t.repo, task: t.id });
+      return `#${t.id} 已按推荐处理`;
+    });
+  }
   const label = btn.textContent;
   btn.disabled = true;
   btn.textContent = '正在处理...';
   try {
     state.advice = await postJson(path, { repo: t.repo, task: t.id });
     watchAdvice();
-    if (path.endsWith('/apply')) {
-      document.getElementById('drawer').close();
-      showToast(`#${t.id} 已按推荐处理`);
-      refresh();
-    }
     renderInbox();
     const box = document.getElementById('dAdvice');
     if (box) drawAdvice(box, t);
@@ -275,76 +291,212 @@ function drawAdvice(box, t) {
   });
 }
 
-async function submitReview(t, { verdict, note = '', selected = [] }, btn, buttons = [btn]) {
-  const label = btn.textContent;
-  const nodeId = taskNode(t);
-  buttons.forEach(b => { b.disabled = true; });
-  btn.textContent = '正在提交...';
-  try {
-    // This console writes plan.md on GitHub itself; the working computer picks the change up from there.
-    await postJson('/api/tasks/review', { repo: t.repo, branch: getProjectMeta(t.repo)?.branch || 'dev', task: t.id, verdict, note, selected });
-    document.getElementById('drawer').close();
-    showToast(verdict === 'accept' ? `#${t.id} 已验收` : verdict === 'answer' ? `已回答，#${t.id} 会接着做` : `#${t.id} 已重新派出去`);
-    if (nodeId !== 'local') await fetch(apiUrl('/api/control/resync', nodeId), { method: 'POST' }).catch(() => {});
-    refresh();
-  } catch (err) {
-    showToast(err.message, 'bad');
-  } finally {
-    buttons.forEach(b => { b.disabled = false; });
-    btn.textContent = label;
+// Every button that moves a task goes through here: the card moves the moment it is pressed, and back if it did not work.
+// `texts`: what was written in the window, by field id, so that nothing typed is lost then.
+// Kept until the window is open again, which may be later when another one is open now.
+const keptTexts = new Map();
+async function decide(t, status, send, texts = {}) {
+  const key = taskKey(t);
+  const before = decidedTasks.get(key);
+  if (before?.sending) {
+    showToast(`#${t.id} 正在提交，稍等一下`, 'warn');
+    return false;
   }
+  const now = state.tasks.find(x => taskKey(x) === key) ?? t;
+  decidedTasks.set(key, { was: now.status, note: now.note, claim: claimId(now), status, at: Date.now(), sending: true });
+  state.tasks = withSentTasks(state.tasks);
+  document.getElementById('drawer').close();
+  render();
+  try {
+    const said = await send();
+    keptTexts.delete(key);
+    decidedTasks.set(key, { ...decidedTasks.get(key), at: Date.now(), sending: false });
+    state.tasks = withSentTasks(state.tasks);
+    render();
+    showToast(said);
+    refresh();
+    return true;
+  } catch (err) {
+    // An earlier decision the list has not caught up with still holds.
+    if (before) decidedTasks.set(key, before);
+    else decidedTasks.delete(key);
+    state.tasks = state.tasks.map(x => (taskKey(x) === key ? now : x));
+    render();
+    showToast(`#${t.id} 没成功，已退回原样：${err.message}`, 'bad');
+    if (Object.values(texts).some(Boolean)) {
+      keptTexts.set(key, texts);
+      // Not awaited: the fields are there at once, only the run log is still on its way.
+      if (!document.querySelector('dialog[open]')) openTask(t.repo, t.id);
+    }
+    refresh();
+    return false;
+  }
+}
+
+function submitReview(t, { verdict, note = '', selected = [] }, texts = { rvNote: note }) {
+  const nodeId = taskNode(t);
+  return decide(t, verdict === 'accept' ? 'done' : 'todo', async () => {
+    // This console writes plan.md on GitHub itself; the working computer picks the change up from there.
+    const out = await postJson('/api/tasks/review', { repo: t.repo, branch: getProjectMeta(t.repo)?.branch || 'dev', task: t.id, verdict, note, selected, startNow: true });
+    if (nodeId !== 'local') fetch(apiUrl('/api/control/resync', nodeId), { method: 'POST' }).catch(() => {});
+    return out.already === 'same' ? `#${t.id} 刚才已经打回过了` : out.already === 'added' ? `#${t.id} 刚才已经打回过了，这句已补进要求里`
+      : verdict === 'accept' ? `#${t.id} 已验收` : verdict === 'answer' ? `已回答，#${t.id} 会接着做` : `#${t.id} 已重新派出去`;
+  }, texts);
 }
 
 function quotaWaitLabel(t) {
   return t.claim?.status === 'quota_wait' ? '等额度恢复' : '';
 }
 
-function taskPhaseChip(t) {
-  const waiting = quotaWaitLabel(t);
-  if (waiting) return `<span class="pill warn">${waiting}</span>`;
-  if (t.phase === 'unsent') return '<span class="pill warn">做完了，等网络好了交上去</span>';
-  return t.phase === 'merging' ? '<span class="pill ok">等着测试合并</span>' : '';
+const STEP_WORDS = { sent: '派出', start: '开始', done: '交回', blocked: '卡住', redo: '打回', answer: '回答', ask: '提问', again: '系统让它接着改', dropped: '不做了', restored: '放回待做', reassigned: '换人', accept: '验收通过', passUp: '交给总经理', askUser: '要你定' };
+const STEPS_SHOWN = 6;
+
+// What happened when, one line each, the newest last.
+function timelineHtml(t) {
+  const { events, totalMs } = FleetPlain.timeline(t);
+  if (!events.length) return '';
+  const row = e => {
+    const who = e.who ? FleetPlain.whoText(e.who, { roles: projectRoles(t.repo), cliName: cliLabel }) : '';
+    return `<li><span data-no-i18n>${esc(FleetPlain.clock(e.at))}</span> <b>${STEP_WORDS[e.kind]}</b>` +
+      (who ? ` · <span>${esc(who)}</span>` : '') +
+      (e.durMs ? ` · <span>${esc(`用时 ${FleetPlain.spanText(e.durMs)}`)}</span>` : '') +
+      (e.text ? `<div class="step-text" data-no-i18n>${esc(e.text)}</div>` : '') + '</li>';
+  };
+  const older = events.slice(0, -STEPS_SHOWN);
+  return `<h4>经过</h4>` +
+    (older.length ? `<details><summary>${esc(`更早的 ${older.length} 条`)}</summary><ul class="steps">${older.map(row).join('')}</ul></details>` : '') +
+    `<ul class="steps">${events.slice(-STEPS_SHOWN).map(row).join('')}</ul>` +
+    (totalMs ? `<div class="hint">${esc(`一共做了 ${FleetPlain.spanText(totalMs)}`)}</div>` : '');
 }
 
 async function releaseTaskClaim(repo, task, nodeId = state.activeNode) {
   const expectedSha = state.tasks.find(t => t.repo === repo && t.id === task)?.claim?.sha;
   if (!await askConfirm(`放开任务 #${task}？`, '别的电脑可以重新接它。如果现在有电脑正在做，它的成果不会被采用。', { okText: '放开', danger: true })) return;
-  try {
+  const t = state.tasks.find(x => x.repo === repo && x.id === task) ?? { repo, id: task, status: 'running' };
+  await decide(t, 'todo', async () => {
     await postJson(apiUrl('/api/control/release-claim', nodeId), { repo, task, expectedSha });
-    document.getElementById('drawer').close();
-    showToast(`#${task} 已放开，会重新排队`);
-  } catch (err) {
-    showToast(`没放开：${err.message}`, 'bad');
-  }
-  refresh();
+    return `#${task} 已放开，会重新排队`;
+  });
 }
 
-async function openTask(repo, id) {
+// Only the repo and the task are sent: the computer with the folder works out the programs itself.
+async function closeHolders(t, btn) {
+  const node = t.held.node ?? state.activeNode;
+  if (!await askConfirm('关掉这些程序？', `${t.held.pc} 上的 ${t.held.programs.join('、')} 会被强制关掉，里面没保存的内容会丢。`, { okText: '关掉并开工', danger: true })) return;
+  await withBusy(btn, '正在关...', async () => {
+    await postJson(apiUrl('/api/control/close-holders', node), { repo: t.repo, task: t.id });
+    delete (state.tasks.find(x => taskKey(x) === taskKey(t)) ?? t).held;
+    showToast(`#${t.id} 占着的程序关掉了，马上开工`);
+    render();
+    scheduleRefresh({ fresh: true });
+  });
+}
+
+// Drop, bring back, hand over, stop waiting. The window stays open and shows the result at once.
+async function editTask(t, body, btn, said) {
+  await withBusy(btn, '正在改...', async () => {
+    const out = await postJson('/api/tasks/edit', { repo: t.repo, branch: getProjectMeta(t.repo)?.branch || 'dev', task: t.id, seenNote: t.note ?? '', ...body });
+    const status = { 放弃: 'cancelled', 阻塞: 'blocked', 已做: t.status }[out.status] ?? 'todo';
+    const waits = body.action === 'unwait' ? (t.waits ?? []).filter(id => id !== body.waitFor) : t.waits;
+    decidedTasks.set(taskKey(t), {
+      was: t.status, note: t.note, claim: claimId(t), status, at: Date.now(),
+      patch: { note: out.note, waits, waitLoop: null, parallelWait: '', ...(body.action === 'reassign' ? { assignee: body.assignee, targetPc: body.targetPc && t.targetPc ? body.targetPc : t.targetPc, question: status === 'blocked' ? t.question : null } : {}) },
+    });
+    state.tasks = withSentTasks(state.tasks);
+    render();
+    const drawer = document.getElementById('drawer');
+    if (drawer.open && drawer.dataset.repo === t.repo && Number(drawer.dataset.taskId) === t.id) openTask(t.repo, t.id);
+    showToast(said);
+    refresh();
+  });
+}
+
+async function dropTask(t, btn) {
+  const waiting = state.tasks.filter(x => x.repo === t.repo && !['done', 'cancelled'].includes(x.status) && x.waits?.includes(t.id));
+  const note = await askText({
+    title: `不做了：#${t.id} ${t.title}`,
+    hint: `${waiting.length ? `还有 ${waiting.map(x => `#${x.id}`).join('、')} 在等它，要到那几个任务里点“不等了”才会开始。` : '没有别的任务在等它。'}以后可以放回来。原因可以不写：`,
+    okText: '不做了',
+  });
+  if (note === null || note === undefined) return;
+  editTask(t, { action: 'drop', note }, btn, `#${t.id} 不做了`);
+}
+
+// The nodes that could matter for who takes a task, as `why` sees them.
+function fixHtml(t, why, pick) {
+  if (!isLocalExecutiveNode() || t.sending) return '';
+  if (why?.fix === 'unwait') return `<div id="dFix" class="review-actions" style="margin:0 0 10px;"><button type="button" class="primary" data-unwait="${esc(why.waitFor)}">${esc(`不等 #${why.waitFor} 了`)}</button></div>` +
+    (why.loop ? `<div class="hint" style="margin:-4px 0 10px;">${esc(`点了之后 #${t.id} 先做，其余的照旧等它。`)}</div>` : '');
+  if (why?.fix !== 'reassign' && !pick) return '';
+  const list = FleetPlain.takers(t, { nodes: whyNodes(t), cliName: cliLabel }).filter(x => x.role !== pick?.not);
+  return `<div id="dFix" class="review-box"><b>换人做</b>` + (list.length
+    ? `<div class="review-actions" style="margin-top:6px;">${list.map(x => `<button type="button" data-take="${esc(x.role)}" data-take-pc="${esc(x.pc)}">${esc([FleetPlain.roleName(x.role, projectRoles(t.repo)), x.pc, cliLabel(x.cli)].filter(Boolean).join(' · '))}</button>`).join('')}</div>`
+    : '<div class="hint">现在没有岗位能接：到项目设置里加一个岗位，或者点“不做了”。</div>') + '</div>';
+}
+
+const STATUS_WORDS = { todo: '待做', running: '正在做', review: '做完了，等验收', blocked: '卡住了', done: '已验收', cancelled: '已放弃' };
+const statusWord = t => (t.status === 'blocked' && t.question ? '有事要问' : STATUS_WORDS[t.status] || t.status);
+const drawnAs = t => JSON.stringify([t.status, t.note, claimId(t), t.question?.text, t.held?.programs]);
+
+// The open window keeps up with its task. It is only redrawn when nothing of the reader's would be lost.
+function followDrawer() {
+  const drawer = document.getElementById('drawer');
+  if (!drawer.open || !drawer.dataset.drawn) return;
+  const { repo } = drawer.dataset;
+  const id = Number(drawer.dataset.taskId);
+  const t = state.tasks.find(x => x.repo === repo && x.id === id);
+  const body = document.getElementById('dBody');
+  let banner = document.getElementById('dStale');
+  if (t && drawnAs(t) === drawer.dataset.drawn) return banner?.remove();
+  const busy = [...body.querySelectorAll('textarea')].some(el => el.value.trim()) || body.querySelector('.art-check:checked, details[open]');
+  if (t && !busy) {
+    const at = [drawer.scrollTop, body.scrollTop];
+    openTask(repo, id, drawer.dataset.replace ? { not: drawer.dataset.replace } : null);
+    [drawer.scrollTop, body.scrollTop] = at;
+    return;
+  }
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'dStale';
+    banner.className = 'banner warn';
+    body.prepend(banner);
+  }
+  const now = t ? drawnAs(t) : '';
+  if (banner.dataset.now === now && banner.firstChild) return;
+  banner.dataset.now = now;
+  banner.innerHTML = t
+    ? `<div>这个任务刚刚变了：现在是<b>${esc(statusWord(t))}</b></div><button type="button" class="sm">看最新的</button>`
+    : '<div>这个任务已经不在任务表里了</div>';
+  const look = banner.querySelector('button');
+  if (look) look.onclick = () => openTask(repo, id);
+}
+
+async function openTask(repo, id, pick = null) {
   const t = state.tasks.find(x => x.repo === repo && x.id === id);
   if (!t) return;
   seenInbox(t);
   const nodeId = taskNode(t);
   document.getElementById('dTitle').textContent = `#${t.id} ${t.title}`;
-  const statusText = { todo: '待做', running: '正在做', review: '做完了，等验收', blocked: t.question ? '有事要问' : '卡住了', done: '已验收', cancelled: '已放弃' }[t.status] || t.status;
-  const stText = quotaWaitLabel(t) || statusText;
+  const stText = quotaWaitLabel(t) || statusWord(t);
   const branch = getProjectMeta(t.repo)?.branch || 'dev';
   let html = `<p class="meta">${esc(projectDisplayLabel(t.repo))} · <b>${esc(stText)}</b> · ${esc(taskWho(t) || '谁有空谁做')}</p>`;
   const schedChips = renderTaskScheduleChips(t);
   if (schedChips) html += `<div class="meta" style="margin:4px 0 8px;">${schedChips}</div>`;
-  if (t.claim?.status === 'quota_wait') {
-    const qw = t.quotaWait || {};
-    const qwNext = qw.nextCheckAt ? new Date(qw.nextCheckAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
-    html += `<div class="banner"><div><b>等额度恢复</b> · <span>${esc(qw.reasonText || '正在等待 Codex 额度恢复后自动续接')}</span>` +
-      (qwNext ? `<div class="hint"><span>下次自动检查</span>: <span data-no-i18n>${esc(qwNext)}</span></div>` : '') +
-      (qw.manualAction ? `<div class="hint">${esc(qw.manualAction)}</div>` : '') +
-      `</div></div>`;
-  }
-  const need = FleetPlain.needsYou(t, hasReviewer(t));
-  const reason = need === 'decide' ? FleetPlain.askReason(t.note) : '';
-  if (reason) html += `<div class="banner"><div><b>要你定：</b>${esc(reason)}</div></div>`;
-  const lines = FleetPlain.noteLines(t.note, { roles: projectRoles(t.repo), cliName: cliLabel, hideQuestion: Boolean(t.question) });
+  if (!t.question) html += whyHtml(t).replace(/<button[^>]*card-fix[^]*?<\/button>/, '');
+  if (['todo', 'blocked'].includes(t.status) && !t.claim) html += fixHtml(t, taskWhy(t), pick);
+  document.getElementById('drawer').dataset.replace = pick?.not ?? '';
+  if (t.status === 'todo' && t.held) html += '<div style="margin:0 0 10px;"><button type="button" class="primary" id="btnCloseHolders">关掉它们并开工</button></div>';
+  html += timeHtml(t);
+  if (t.claim?.status === 'quota_wait' && t.quotaWait?.manualAction) html += `<div class="banner"><div>${esc(t.quotaWait.manualAction)}</div></div>`;
+  const lineOpts = { roles: projectRoles(t.repo), cliName: cliLabel, hideQuestion: Boolean(t.question) };
+  // The steps have their own list; here stays what was asked for, and the whole record behind a fold.
+  const asked = FleetPlain.noteLines(FleetPlain.timeline(t).rest, lineOpts);
+  const lines = FleetPlain.noteLines(t.note, lineOpts);
   if (['review', 'blocked'].includes(t.status)) html += `<div id="dAdvice" data-task="${esc(`${t.repo}#${t.id}`)}"></div>`;
-  html += `<div class="task-result">${lines.length ? lines.map(l => `<div>${esc(l)}</div>`).join('') : '没有说明'}</div>`;
+  const block = list => `<div class="task-result">${list.map(l => `<div>${esc(l)}</div>`).join('')}</div>`;
+  html += asked.length ? block(asked) : lines.length ? '' : '<div class="task-result">没有说明</div>';
+  html += timelineHtml(t);
+  if (lines.length > asked.length) html += `<details><summary>看完整记录</summary>${block(lines)}</details>`;
   if (t.claim) html += `<div style="margin:8px 0;"><button type="button" class="sm" data-release-repo="${esc(t.repo)}" data-release-task="${esc(t.id)}" data-release-node="${esc(nodeId)}">放开这个任务</button> <span class="hint">一直没动静时用</span></div>`;
   let lr = {};
   const rid = t.claim?.runId || t.lastRunId;
@@ -375,7 +527,7 @@ async function openTask(repo, id) {
   const ivRole = projRoles.find(r => [r.id, ...(r.aliases ?? [])].includes(t.assignee)) ?? projRoles[0];
   const ivCliChoices = getCliChoices(ivRole?.cli || '', nodeId);
   const autoForceRel = Boolean(t.status === 'blocked' || t.isStaleRunning);
-  html += `<details><summary>换一个 AI 马上接手</summary><div style="margin-top:8px;">` +
+  html += `<details ${t.status === 'cancelled' ? 'hidden' : ''}><summary>换一个 AI 马上接手</summary><div style="margin-top:8px;">` +
     (hasPeers() ? `<div class="hint" style="margin-bottom:6px;">在 ${esc(nodeName(nodeId))} 上做</div>` : '') +
     `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">` +
       `<select id="ivCli" aria-label="用哪个 AI">${ivCliChoices.map(c => `<option value="${esc(c.value)}">${esc(c.label)}</option>`).join('')}</select>` +
@@ -394,6 +546,12 @@ async function openTask(repo, id) {
       `<button type="button" class="sm" id="btnCopyHandoff">复制给别的 AI 软件</button>` +
     `</div>` +
   `</div></details>`;
+
+  if (isLocalExecutiveNode() && !t.claim && !t.reviewingBy && !t.sending && ['todo', 'blocked', 'review'].includes(t.status)) {
+    html += '<div style="margin:8px 0;"><button type="button" class="sm" id="btnDrop">不做了</button></div>';
+  } else if (isLocalExecutiveNode() && t.status === 'cancelled') {
+    html += '<div style="margin:8px 0;"><button type="button" class="primary" id="btnRestore">重新放回待做</button></div>';
+  }
 
   if (state.pro) {
     html += `<h4>技术细节</h4><pre>${esc(JSON.stringify(t, null, 2))}</pre>`;
@@ -414,7 +572,8 @@ async function openTask(repo, id) {
         document.getElementById('rvNote').focus();
         return showToast('先写一句要改什么', 'warn');
       }
-      submitReview(t, { verdict, note, selected: [...dBody.querySelectorAll('.art-check:checked')].map(el => el.value) }, btn, [...dBody.querySelectorAll('[data-review]')]);
+      // A ready-made answer was not typed: only what stands in the box is put back.
+      submitReview(t, { verdict, note, selected: [...dBody.querySelectorAll('.art-check:checked')].map(el => el.value) }, { rvNote: document.getElementById('rvNote').value });
     };
   });
   const runIvBtn = document.getElementById('btnRunIntervene');
@@ -425,32 +584,19 @@ async function openTask(repo, id) {
       if (forceRelease && !await askConfirm('马上换人？', '如果现在有电脑正在做，它的成果不会被采用。', { okText: '换人', danger: true })) {
         return;
       }
-      runIvBtn.disabled = true;
-      runIvBtn.textContent = '正在交接...';
-      try {
-        const res = await fetch(apiUrl('/api/control/intervene', nodeId), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            repo: t.repo,
-            task: t.id,
-            cli: document.getElementById('ivCli').value,
-            roleId: document.getElementById('ivRole').value,
-            ...FleetModels.read(document.getElementById('ivModelPick')),
-            instruction: document.getElementById('ivInstruction').value.trim(),
-            forceRelease,
-          }),
-        }).then(async r => ({ ok: r.ok, data: await r.json() }));
-        if (!res.ok) return showToast(res.data.error || '没能接手', 'bad');
-        document.getElementById('drawer').close();
-        showToast(`${cliLabel(res.data.cli)} 已接手 #${t.id}`);
-        refresh();
-      } catch (err) {
-        showToast(err.message, 'bad');
-      } finally {
-        runIvBtn.disabled = false;
-        runIvBtn.textContent = '马上接手';
-      }
+      const body = {
+        repo: t.repo,
+        task: t.id,
+        cli: document.getElementById('ivCli').value,
+        roleId: document.getElementById('ivRole').value,
+        ...FleetModels.read(document.getElementById('ivModelPick')),
+        instruction: document.getElementById('ivInstruction').value.trim(),
+        forceRelease,
+      };
+      decide(t, 'running', async () => {
+        const out = await postJson(apiUrl('/api/control/intervene', nodeId), body);
+        return `${cliLabel(out.cli)} 已接手 #${t.id}`;
+      }, { ivInstruction: body.instruction });
     };
   }
   const handoffBtn = document.getElementById('btnCopyHandoff');
@@ -473,6 +619,17 @@ async function openTask(repo, id) {
       showToast(ok ? '已复制，粘贴给别的 AI 软件就行' : '复制失败', ok ? 'ok' : 'warn');
     };
   }
+  dBody.querySelector('[data-unwait]')?.addEventListener('click', e => {
+    const waitFor = Number(e.currentTarget.dataset.unwait);
+    editTask(t, { action: 'unwait', waitFor }, e.currentTarget, `#${t.id} 不再等 #${waitFor}`);
+  });
+  dBody.querySelectorAll('[data-take]').forEach(btn => {
+    btn.onclick = () => editTask(t, { action: 'reassign', assignee: btn.dataset.take, targetPc: btn.dataset.takePc }, btn, `#${t.id} 换人做了`);
+  });
+  document.getElementById('btnDrop')?.addEventListener('click', e => dropTask(t, e.currentTarget));
+  document.getElementById('btnRestore')?.addEventListener('click', e => editTask(t, { action: 'restore' }, e.currentTarget, `#${t.id} 放回待做了`));
+  const closeBtn = document.getElementById('btnCloseHolders');
+  if (closeBtn) closeBtn.onclick = () => closeHolders(t, closeBtn);
   dBody.querySelectorAll('[data-release-repo]').forEach(btn => {
     btn.onclick = () => releaseTaskClaim(btn.dataset.releaseRepo, Number(btn.dataset.releaseTask), btn.dataset.releaseNode);
   });
@@ -481,10 +638,19 @@ async function openTask(repo, id) {
   const drawer = document.getElementById('drawer');
   drawer.dataset.repo = repo;
   drawer.dataset.taskId = String(id);
+  drawer.dataset.drawn = drawnAs(t);
   const liveRun = findActiveRunForTask(repo, id, rid);
   if (liveRun?.progress) {
     document.getElementById('dRun').innerHTML = renderLiveProgressHtml(liveRun);
   }
+  for (const [field, text] of Object.entries(keptTexts.get(taskKey(t)) ?? {})) {
+    const el = document.getElementById(field);
+    if (!el) continue;
+    el.value = text;
+    const more = el.closest('details');
+    if (more && text) more.open = true;
+  }
+  keptTexts.delete(taskKey(t));
   drawer.showModal();
   dBody.scrollTop = 0;
   if (!rid) return;
@@ -549,9 +715,24 @@ function cliLabel(name) {
 }
 // A task just handed out shows on the board at once, not only after the other computers have read it from GitHub.
 let sentTasks = [];
+// Same for a decision: until the list has caught up, the card must not ask for it again.
+const decidedTasks = new Map();
+const taskKey = t => `${t.repo}#${t.id}`;
+const claimId = t => t.claim?.runId ?? t.claim?.sha ?? '';
 function withSentTasks(tasks) {
-  sentTasks = sentTasks.filter(s => Date.now() - s.sentAt < 120_000 && !tasks.some(t => t.repo === s.repo && t.id === s.id));
-  return [...tasks, ...sentTasks];
+  // The stand-ins for tasks just sent come back in when the list on screen is run through here again.
+  const read = tasks.filter(t => !t.sentAt);
+  sentTasks = sentTasks.filter(s => Date.now() - s.sentAt < 120_000 && !read.some(t => t.repo === s.repo && t.id === s.id));
+  return [...read, ...sentTasks].map(t => {
+    const d = decidedTasks.get(taskKey(t));
+    if (!d) return t;
+    const newClaim = t.claim && claimId(t) !== d.claim; // somebody took it since: the list is newer
+    if (d.sending || (Date.now() - d.at < 120_000 && (t.note === d.note || (d.patch && t.note === d.patch.note)) && !newClaim && [d.was, d.status].includes(t.status))) {
+      return { ...t, ...d.patch, status: d.status, sending: Boolean(d.sending), ...(d.status === t.status ? {} : { claim: null, phase: null, question: null, reviewingBy: '' }) };
+    }
+    decidedTasks.delete(taskKey(t));
+    return t.sending ? { ...t, sending: false } : t;
+  });
 }
 
 function updateReviewOptions() {

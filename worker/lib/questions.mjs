@@ -21,7 +21,7 @@ export function openQuestion(note) {
 
 // The latest reply to earlier work: an answer, or what to change.
 export function latestReply(note) {
-  const m = [...String(note ?? '').matchAll(/(回答|打回) \d{4}-\d\d-\d\d \d\d:\d\d[^（：；]*(?:（[^）]*）)?：/g)].pop();
+  const m = [...String(note ?? '').matchAll(/(回答|打回|自动续做) \d{4}-\d\d-\d\d \d\d:\d\d[^（：；]*(?:（[^）]*）)?：/g)].pop();
   return m ? { kind: m[1], text: String(note).slice(m.index + m[0].length).trim() } : null;
 }
 

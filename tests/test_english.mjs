@@ -24,6 +24,9 @@ test('values inside a sentence are kept, and what people wrote themselves is lef
   assert.equal(toEnglish('已释放 org/demo 任务 #7，别的电脑可以重新接'), 'Released task #7 of org/demo. Another machine can take it');
   assert.equal(toEnglish('  没登录成。复制下面的命令，到 gpu-1 的终端里运行试试。'), '  Sign-in failed. Copy the command below and try it in a terminal on gpu-1.');
   assert.equal(toEnglish('    [红灯] 本机磁盘只剩 0.6GB（安全线 15GB） → 请先清理旧备份或缓存，否则将暂停领新任务'), '    [Problem] Only 0.6GB of disk left on this machine (safe level 15GB) → Remove old backups or caches, or no new tasks will be taken');
+  assert.equal(toEnglish('laptop 磁盘还剩 5GB，不多了'), 'laptop has 5GB of disk space left, not much');
+  assert.equal(toEnglish('laptop 磁盘只剩 4.7GB，先不接新任务了'), 'laptop has only 4.7GB of disk space left, so no new task starts');
+  assert.equal(toEnglish('laptop 没有文件隔离，AI 能碰到项目以外的文件'), 'laptop has no file isolation; AIs can reach files outside the project');
   for (const own of ['修复登录页按钮颜色', '首页 的设置', '给商店加一个购物车页面']) assert.equal(toEnglish(own), own);
 });
 

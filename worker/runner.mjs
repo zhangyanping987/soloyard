@@ -84,8 +84,12 @@ import { formatUtcIso, readJsonSafe, writeJsonAtomic } from './lib/state.mjs';
 import { applySigninUpdate, createSigninService } from './lib/signin.mjs';
 import { getTaskSource } from './sources/index.mjs';
 import { ghIsLocked, ghLoginLocked, gitAsksForLogin } from './lib/github-auth.mjs';
+import { BranchPollTrigger } from './triggers/direct.mjs';
 import { createTrigger } from './triggers/index.mjs';
+import { parseStoreUrl, storeName } from './lib/code-link.mjs';
+import { CodeStore } from './lib/code-store.mjs';
 import { runTask } from './task-executor.mjs';
+import { closePrograms, inUseText, programsIn, sameProgram, stillRunning } from './lib/leftovers.mjs';
 import { runReview } from './review-executor.mjs';
 import * as cliOps from './cli-ops.mjs';
 
@@ -100,15 +104,15 @@ const lateDelivery = (task, lost) => (lost ? {
 });
 
 const RECENT_EVENTS_MAX = 20;
-const RECENT_EVENT_TYPES = new Set(['run_start', 'run_end', 'dispatch_error', 'evaluate_error', 'review_start', 'review_error', 'review_skipped', 'task_review', 'intervene']);
+const RECENT_EVENT_TYPES = new Set(['run_start', 'run_end', 'dispatch_error', 'evaluate_error', 'review_start', 'review_error', 'review_skipped', 'task_review', 'intervene', 'sent_back', 'task_edit']);
 
 function toRecentEvent(e) {
   const failedSignal = e?.event === 'signal' && e.outcome === 'error';
   if (!failedSignal && !RECENT_EVENT_TYPES.has(e?.event)) return null;
   // A line that dropped is an alert while it lasts; here it would only push out what the AIs did.
-  if ((failedSignal || e.event === 'evaluate_error') && (/连不上 GitHub/.test(e.error) || isOfflineError({ message: e.error }))) return null;
+  if ((failedSignal || e.event === 'evaluate_error') && (/连不上 GitHub|连不上存代码的电脑/.test(e.error) || isOfflineError({ message: e.error }))) return null;
   const { ts, event, repo, task, title, role, cli, status, outcome, verdict, error, question, continued } = e;
-  const note = event === 'review_skipped' ? String(e.note ?? '').slice(0, 300) : undefined;
+  const note = ['review_skipped', 'sent_back'].includes(event) ? String(e.note ?? '').slice(0, 300) : undefined;
   return { ts, event, repo, task, title, role, cli, status, outcome, verdict, error, question, continued, note };
 }
 
@@ -144,6 +148,9 @@ export class FleetRunner {
     this._loadBlocked();
     this._transientFails = new Map(); // repo:task -> runs in a row that ended in a passing outage
     this.trigger = null;
+    this.lookout = null;
+    this._decisions = new Map(); // repo:task -> { status, at }, newer than the list we have read
+    this._belled = new Set(); // projects the cloud server has told us about
     this.adapters = new Map();
     this._evaluating = false;
     this._pendingEvalRepos = new Set();
@@ -154,6 +161,15 @@ export class FleetRunner {
     this._heads = new Map(); // repo -> newest commit seen
     this._mergeBy = new Map(); // repo -> { by, computer }
     this.mergeDesk = new MergeDesk(this);
+    this.codeStore = new CodeStore(this, {
+      onChange: async repo => {
+        if (!this._started) return;
+        await Promise.all([
+          this.config.projects?.some(p => p.repo === repo) && this.evaluateReliably(repo, { source: 'store' }).catch(() => {}),
+          this.mergeDesk.check(repo, { now: true }),
+        ]);
+      },
+    });
     this.ghLoginLockedFn = ghLoginLocked;
     this._ghLocked = false;
     this.waitsForUnlock = (project, url) => ghIsLocked() && gitAsksForLogin(project, url);
@@ -161,6 +177,8 @@ export class FleetRunner {
     this._lastNetEvalAuditAt = 0;
     this._dispatchRetries = new Map(); // repo:task -> consecutive failed dispatches
     this._dispatchErrors = new Map();
+    this._leftovers = new Map(); // runId -> { dir, repo, task, windows }, while it runs
+    this._held = new Map(); // working folder -> { repo, task, dir, programs }, open programs keep tasks from starting
     this._reviewFails = new Map();
     this._reviewRecheck = new Set(); // repo:task -> why it could not start, until it does
     this._budgetBlocks = new Map(); // repo:role -> { conclusion, action, at }
@@ -860,6 +878,7 @@ export class FleetRunner {
   async inspectRepo(project) {
     const remoteUrl = this._repoUrl(project);
     const branch = project.branch ?? 'dev';
+    const readAt = Date.now();
     const source = getTaskSource(project.taskSource ?? 'markdown-plan', { label: project.issueLabel });
     // Asking once more would only add another request that nobody answers.
     if (this.waitsForUnlock(project, remoteUrl)) throw new Error('Operation timed out: the GitHub sign-in is locked on this computer');
@@ -894,17 +913,45 @@ export class FleetRunner {
     this._mergeBy.set(project.repo, byComputer ? { by: 'computer', computer: policy.mergeComputer ?? '' } : { by: 'github' });
     if (project.ownMerging === true || byComputer || hasMergeWorkflow(mirrorPath, branch)) this._noMergeWorkflow.delete(project.repo);
     else this._noMergeWorkflow.add(project.repo);
+    // How new this reading is. The main computer puts several readings of the same list together.
+    const planAt = Number(gitExec(mirrorPath, ['log', '-1', '--format=%ct', head], { env }).trim()) * 1000;
+    for (const t of parsed.tasks ?? []) Object.assign(t, { planAt, readAt });
+    await this._addDispatched(project.repo, mirrorPath, head, parsed.tasks ?? [], env);
     return { mirrorPath, source, claims, parsed };
+  }
+
+  // When a task was handed out, for those whose record does not say: the commit that first had its row.
+  // Looked up once per task, a few at a time, and only for unfinished ones; '' means there is nothing to find.
+  async _addDispatched(repo, mirrorPath, head, tasks, env) {
+    const file = path.join(this.dataDir, 'dispatched.json');
+    this._dispatched ??= readJsonSafe(file, {}) ?? {};
+    const open = tasks.filter(t => !['done', 'cancelled'].includes(t.status) && !/派出 \d{4}-/.test(t.note ?? '')
+      && this._dispatched[`${repo}:${t.id}`] === undefined).slice(0, 5);
+    for (const t of open) {
+      try {
+        const out = await gitExecAsync(mirrorPath, ['log', '--reverse', '--format=%ct', `-S| ${Number(t.id)} |`, head, '--', 'plan.md'], { env });
+        const first = Number(String(out?.stdout ?? out).trim().split('\n')[0]);
+        this._dispatched[`${repo}:${t.id}`] = first ? new Date(first * 1000).toISOString() : '';
+      } catch { /* asked again with the next reading */ }
+    }
+    if (open.length) {
+      try { writeJsonAtomic(file, this._dispatched); } catch { /* kept in memory */ }
+    }
+    for (const t of tasks) {
+      const at = this._dispatched[`${repo}:${t.id}`];
+      if (at) t.dispatchedAt = at;
+    }
   }
 
   _noteEvalError(repo, err) {
     const project = (this.config.projects ?? []).find(p => p.repo === repo);
-    const message = explainGitError(err, { repo, branch: project?.branch ?? 'dev' });
+    const message = explainGitError(err, { repo, branch: project?.branch ?? 'dev', url: project && this._repoUrl(project) });
     const now = Date.now();
     const prev = this._evalErrors.get(repo);
     const since = prev?.since ?? now;
     if (prev && prev.message === message && now - prev.at < 30 * 60_000) return;
     this._evalErrors.set(repo, { message, at: now, since });
+    const isStoreErr = /^连不上存代码的电脑/.test(message);
     const isGithubNetErr = /^连不上 GitHub/.test(message);
     if (isGithubNetErr) {
       const onUnlock = ok => {
@@ -913,8 +960,8 @@ export class FleetRunner {
       };
       this.ghLoginLockedFn({ onUnlock }).then(locked => { this._ghLocked = locked; }).catch(() => {});
     }
-    if (isGithubNetErr && (now - this._lastNetEvalAuditAt) < 5 * 60_000) return;
-    if (isGithubNetErr) this._lastNetEvalAuditAt = now;
+    if ((isGithubNetErr || isStoreErr) && (now - this._lastNetEvalAuditAt) < 5 * 60_000) return;
+    if (isGithubNetErr || isStoreErr) this._lastNetEvalAuditAt = now;
     this._writeAudit({ event: 'evaluate_error', repo, error: message, detail: String(err?.message ?? err).replace(/\s+/g, ' ').trim().slice(0, 300) });
     console.error(`检查 ${repo} 的任务表失败：${message}`);
   }
@@ -970,6 +1017,20 @@ export class FleetRunner {
     return [...this.activeRuns.values()].some(r => r.repo === repo && r.role === roleId);
   }
 
+  // An accepted or returned task shows as such together with the entry in recent activity, not only after the next reading.
+  _withDecisions(tasks) {
+    if (this._decisions.size === 0) return tasks;
+    return tasks.map(t => {
+      const d = this._decisions.get(`${t.repo}:${t.id}`);
+      if (!d) return t;
+      if (!(t.readAt < d.at)) {
+        this._decisions.delete(`${t.repo}:${t.id}`);
+        return t;
+      }
+      return { ...t, status: d.status, claim: null, planAt: d.at };
+    });
+  }
+
   // Show tasks this computer is working on as running even before their claim has been read back.
   _withLocalRuns(repo, tasks) {
     const runs = new Map([...this.activeRuns.values()].filter(r => !repo || r.repo === repo).map(r => [`${r.repo}:${r.task}`, r]));
@@ -998,7 +1059,8 @@ export class FleetRunner {
       if (p.taskSource !== 'github-issues') continue;
       alerts.push({ level: 'bad', code: 'task_source_unsupported', repo: p.repo, conclusion: `${p.repo.split('/').pop()} 用 GitHub Issues 当任务表，这个用法停了，不会派活`, action: '打开项目设置点保存，就改用 plan.md 任务表' });
     }
-    alerts.push(...this.mergeDesk.alerts());
+    alerts.push(...this.mergeDesk.alerts(), ...this.codeStore.alerts());
+    const storesDown = new Map(); // message -> { repos, since }
     for (const repo of this._noMergeWorkflow) {
       if (this._evalErrors.has(repo) || !this.config.projects?.some(p => p.repo === repo)) continue;
       alerts.push({
@@ -1012,12 +1074,27 @@ export class FleetRunner {
         githubNetErrors.push([repo, e]);
         continue;
       }
+      if (/^连不上存代码的电脑/.test(e.message)) {
+        const id = parseStoreUrl(this.config.projects?.find(p => p.repo === repo)?.url)?.id;
+        const down = storesDown.get(id) ?? { repos: [], since: e.since };
+        down.repos.push(repo);
+        down.since = Math.min(down.since, e.since);
+        storesDown.set(id, down);
+        continue;
+      }
       alerts.push({
         level: 'bad',
         code: /里没有.*(分支|任务表)/.test(e.message) ? 'project_not_ready' : 'plan_unreadable',
         repo,
         conclusion: `读不到 ${repo.split('/').pop()} 的任务表，下面显示的是 ${clock(e.since)} 之前的情况`,
         action: e.message,
+      });
+    }
+    for (const [id, d] of storesDown) {
+      alerts.push({
+        level: 'bad', code: 'store_offline', ...(d.repos.length === 1 ? { repo: d.repos[0] } : {}),
+        conclusion: `连不上存代码的电脑 ${storeName(id)}（影响 ${d.repos.length} 个项目），下面显示的是 ${clock(d.since)} 之前的情况`,
+        action: `已领的任务不受影响、做完的活不会丢；确认 ${storeName(id)} 开机、未休眠且联网后会自动恢复`,
       });
     }
     if (githubNetErrors.length && this._ghLocked) {
@@ -1049,6 +1126,17 @@ export class FleetRunner {
       const task = this.tasksCache.find(t => t.repo === e.repo && t.id === e.task);
       if (task?.status !== 'todo') continue;
       alerts.push({ level: 'bad', code: 'dispatch_failed', repo: e.repo, conclusion: `#${e.task} ${task.title} 没能开工`, action: e.message });
+    }
+    for (const t of this.tasksCache) {
+      if (t.waitLoop?.[0] !== t.id) continue;
+      const ring = t.waitLoop.map(id => `#${id}`).join('、');
+      alerts.push({ level: 'warn', code: 'wait_loop', repo: t.repo, task: t.id, conclusion: t.waitLoop.length > 1 ? `${ring} 互相在等，谁都开不了工` : `${ring} 写着等它自己，开不了工`, action: `在网页上点开 #${t.id}，点“不等 #${t.waitLoop[1] ?? t.id} 了”` });
+    }
+    for (const h of this._held.values()) {
+      const task = this.tasksCache.find(t => t.repo === h.repo && t.id === h.task);
+      if (task && !['done', 'cancelled'].includes(task.status)) {
+        alerts.push({ level: 'bad', code: 'workspace_in_use', repo: h.repo, task: h.task, conclusion: `#${h.task} ${task.title} 没能开工`, action: inUseText(h.programs) });
+      }
     }
     for (const [name, until] of this.cliCooldowns) {
       if (until <= Date.now()) continue;
@@ -1292,7 +1380,15 @@ export class FleetRunner {
   // A dispatch that dies before the CLI starts must leave a record and be tried again.
   _onDispatchError(repo, taskId, runId, err) {
     this.activeRuns.delete(runId);
-    const message = explainGitError(err, { repo });
+    if (err?.code === 'WORKSPACE_IN_USE') {
+      // Said once; it starts by itself when the programs are gone, so no retries and no count.
+      this._dispatchErrors.delete(`${repo}:${taskId}`);
+      this._hold(err, repo, taskId);
+      console.error(`任务 #${taskId}（${repo}）没能开工：${err.message}`);
+      return;
+    }
+    const project = (this.config.projects ?? []).find(p => p.repo === repo);
+    const message = explainGitError(err, { repo, url: project && this._repoUrl(project) });
     const key = `${repo}:${taskId}`;
     const count = (this._dispatchRetries.get(key) ?? 0) + 1;
     this._dispatchRetries.set(key, count);
@@ -1312,6 +1408,7 @@ export class FleetRunner {
     let markDone;
     this._evalDone = new Promise(resolve => { markDone = resolve; });
     try {
+      await this._releaseHeld();
       const { freeGb, minDisk, diskLow } = this._freeDisk();
       const waitScan = this._scanQuotaWaits();
       // On hold no task is started, but the board still shows the current task list.
@@ -1351,6 +1448,8 @@ export class FleetRunner {
         let inspected;
         try {
           inspected = await this.inspectRepo(project);
+          // Read again after giving back, so the task is free in this very round.
+          if (await this._giveBackLater(project, inspected.mirrorPath)) inspected = await this.inspectRepo(project);
         } catch (err) {
           decisions.push({ repo: project.repo, error: err.message });
           this._noteEvalError(project.repo, err);
@@ -1389,6 +1488,10 @@ export class FleetRunner {
             }
           }
           this._budgetBlocks.delete(budgetKey);
+          if (this._held.has(this._workspaceOf(project, role))) {
+            decisions.push({ repo: project.repo, role: role.id, action: 'skip', reason: 'workspace_in_use' });
+            continue;
+          }
           if (this._isProtectedRoleOrWorkspace(project, role, waitScan)) {
             const waitForRole = this._findQuotaWaitForRole(project, role, waitScan);
             const dispatched = this._maybeStartQuotaWaitCheck(project, role, waitForRole, inspected, decisions);
@@ -1551,7 +1654,7 @@ export class FleetRunner {
         await runHooks(this.config.hooks, 'onConflict', { conflicts: this.conflicts }, { baseDir: this.baseDir });
         this._emit('conflict', { conflicts: this.conflicts });
       }
-      this._emit('tasks', { tasks: this.tasksCache, claims: this.activeClaims, conflicts: this.conflicts });
+      this._emit('tasks', { tasks: this._withHeld(this._withDecisions(this.tasksCache)), claims: this.activeClaims, conflicts: this.conflicts });
       if (hold) return { skipped: true, reason: hold, ...(hold === 'disk_low' ? { freeGb } : {}) };
       return { skipped: false, decisions, conflicts: this.conflicts };
     } finally {
@@ -1574,6 +1677,11 @@ export class FleetRunner {
   }
 
   _writeAudit(entry) {
+    const decided = entry.event === 'task_review' && { accept: 'done', redo: 'todo', answer: 'todo' }[entry.verdict];
+    if (decided) {
+      this._decisions.set(`${entry.repo}:${entry.task}`, { status: decided, at: Date.now() });
+      this._emit('tasks', {});
+    }
     const recent = toRecentEvent({ ts: formatUtcIso(), ...entry });
     if (recent) {
       this.recentEvents.push(recent);
@@ -1635,6 +1743,11 @@ export class FleetRunner {
     this._runReview(project, role, level, task, source, mirrorPath, elig.selected, runId)
       .then(wait => { again = wait; this._reviewFails.delete(key(task)); })
       .catch(async err => {
+        if (err?.code === 'WORKSPACE_IN_USE') {
+          this._hold(err, project.repo, task.id);
+          again = 0;
+          return;
+        }
         if (err?.toolNotReady) {
           this._writeAudit({ event: 'review_error', repo: project.repo, task: task.id, role: role.id, runId, error: err.message });
           again = err.retryMs ? err.retryMs + 1_000 : 0;
@@ -1642,14 +1755,130 @@ export class FleetRunner {
         }
         const n = (this._reviewFails.get(key(task)) ?? 0) + 1;
         this._reviewFails.set(key(task), n);
-        const error = explainGitError(err, { repo: project.repo });
+        const error = explainGitError(err, { repo: project.repo, url: this._repoUrl(project) });
         this._writeAudit({ event: 'review_error', repo: project.repo, task: task.id, role: role.id, runId, error });
         again = n > 3 ? 0 : this.config.dispatchRetryMs ?? 30_000;
       })
-      .finally(() => {
+      .finally(async () => {
+        await this._closeLeftovers(runId);
         this.activeRuns.delete(runId);
         if (this._started && again) setTimeout(() => this.evaluateRepo(project.repo).catch(() => {}), again).unref?.();
       });
+    return true;
+  }
+
+  async _closeLeftovers(runId) {
+    const left = this._leftovers.get(runId);
+    this._leftovers.delete(runId);
+    if (!left?.windows.length) return;
+    try {
+      const slack = process.platform === 'darwin' ? 1_000 : 50;
+      const windows = left.windows.map(([from, to]) => [from - slack, to + slack]);
+      const closed = await closePrograms(await programsIn(left.dir, { windows }));
+      // Names only: command lines can carry paths and keys.
+      if (closed.length) this._writeAudit({ event: 'leftovers_closed', repo: left.repo, task: left.task, runId, programs: closed.map(p => p.name) });
+    } catch { /* tidying up must not fail the run */ }
+  }
+
+  _workspaceOf(project, role) {
+    return role.workspaceDir ?? path.join(this.workspacesDir, `${project.repo.replace(/[^a-zA-Z0-9._-]/g, '_')}-${role.id}`);
+  }
+
+  // The programs that kept a folder from being used are gone: it can be tried again.
+  async _releaseHeld() {
+    for (const [dir, held] of this._held) {
+      if ((await stillRunning(held.programs)).length === 0) this._held.delete(dir);
+    }
+  }
+
+  _hold(err, repo, task) {
+    this._held.set(err.workspaceDir, { repo, task, dir: err.workspaceDir, programs: err.programs });
+    this._writeAudit({ event: 'workspace_in_use', repo, task, programs: err.programs.map(p => p.name) });
+    this._emit('tasks', {});
+  }
+
+  // Which tasks cannot start here because of open programs, for the board.
+  _withHeld(tasks) {
+    if (this._held.size === 0) return tasks;
+    return tasks.map(t => {
+      const held = t.status === 'todo' && [...this._held.values()].find(h => h.repo === t.repo && h.task === t.id);
+      return held ? { ...t, held: { pc: this.config.pc, programs: [...new Set(held.programs.map(p => p.name))] } } : t;
+    });
+  }
+
+  // The button on the board. The list is made anew here: only what was shown and is still there gets closed.
+  async closeHolders({ repo, task, source = 'ui' } = {}) {
+    const held = [...this._held.values()].find(h => h.repo === repo && h.task === Number(task));
+    if (!held) throw Object.assign(new Error('现在没有程序占着它的工作文件夹'), { statusCode: 409 });
+    const found = await programsIn(held.dir);
+    const closed = await closePrograms(found.filter(p => held.programs.some(q => sameProgram(p, q))));
+    const left = await stillRunning(held.programs);
+    if (closed.length) this._writeAudit({ event: 'holders_closed', repo, task: held.task, programs: closed.map(p => p.name), source });
+    if (left.length) {
+      throw Object.assign(new Error(`${[...new Set(left.map(p => p.name))].join('、')} 关不掉，请到那台电脑上手动关`), { statusCode: 409 });
+    }
+    this._held.delete(held.dir);
+    this._emit('tasks', {});
+    Promise.resolve(this.evaluateRepo(repo)).catch(() => {});
+    return { closed: closed.map(p => p.name) };
+  }
+
+  _recoveredFile() {
+    return path.join(this.dataDir, 'recovered.json');
+  }
+
+  _rememberRecovered(repo, task, dir) {
+    const all = readJsonSafe(this._recoveredFile(), {}) ?? {};
+    all[`${repo}:${task}`] = dir;
+    try { writeJsonAtomic(this._recoveredFile(), all); } catch { /* only the hint is lost */ }
+  }
+
+  _recoveredFor(repo, task) {
+    const dir = (readJsonSafe(this._recoveredFile(), {}) ?? {})[`${repo}:${task}`];
+    return dir && fs.existsSync(dir) ? dir : '';
+  }
+
+  _forgetRecovered(repo, task) {
+    const all = readJsonSafe(this._recoveredFile(), {}) ?? {};
+    if (!(`${repo}:${task}` in all)) return;
+    delete all[`${repo}:${task}`];
+    try { writeJsonAtomic(this._recoveredFile(), all); } catch { /* shown once more */ }
+  }
+
+  _unreturnedFile() {
+    return path.join(this.dataDir, 'unreturned-claims.json');
+  }
+
+  // Nothing ran: the claim goes back at once. Offline, it is written down and given back later,
+  // or the board would show the task as running until the claim times out.
+  async _giveBack(project, task, sha, mirrorPath) {
+    try {
+      await releaseClaim(mirrorPath, task, { sshKeyPath: project.sshKeyPath, expectedSha: sha });
+    } catch {
+      const list = readJsonSafe(this._unreturnedFile(), []) ?? [];
+      try { writeJsonAtomic(this._unreturnedFile(), [...list, { repo: project.repo, task, sha }]); } catch { /* it times out by itself */ }
+    }
+  }
+
+  async _giveBackLater(project, mirrorPath) {
+    const list = readJsonSafe(this._unreturnedFile(), []) ?? [];
+    const done = [];
+    for (const item of list.filter(x => x.repo === project.repo)) {
+      if ([...this.activeRuns.values()].some(r => r.repo === item.repo && r.task === item.task)) continue;
+      try {
+        // Only the very claim that was taken: anyone's newer one stays, and the note is dropped.
+        const live = await readClaim(mirrorPath, item.task, { sshKeyPath: project.sshKeyPath });
+        if (live.exists && live.sha === item.sha) {
+          await releaseClaim(mirrorPath, item.task, { sshKeyPath: project.sshKeyPath, expectedSha: item.sha });
+          this._writeAudit({ event: 'claim_given_back', repo: item.repo, task: item.task });
+        }
+        done.push(item);
+      } catch { /* still offline */ }
+    }
+    if (!done.length) return false;
+    // Read again: a run may have added one meanwhile.
+    const now = (readJsonSafe(this._unreturnedFile(), []) ?? []).filter(x => !done.some(d => d.repo === x.repo && d.sha === x.sha));
+    try { writeJsonAtomic(this._unreturnedFile(), now); } catch { /* tried again next time */ }
     return true;
   }
 
@@ -1666,6 +1895,8 @@ export class FleetRunner {
     try {
       status = await this._runTask(project, role, task, mirrorPath, source, cli, { ...opts, runId });
     } finally {
+      // Before the role takes its next task.
+      await this._closeLeftovers(runId);
       this.activeRuns.delete(runId);
     }
     if (!status) return;
@@ -1711,7 +1942,7 @@ export class FleetRunner {
       conflicts: this.conflicts,
       recentEvents: [...this.recentEvents],
       memory: Object.fromEntries(this._memory),
-      tasks: this._withLocalRuns(null, this.tasksCache).map(t => {
+      tasks: this._withHeld(this._withLocalRuns(null, this._withDecisions(this.tasksCache))).map(t => {
         if (t.claim?.status === 'quota_wait') {
           const qw = waitByTask.get(`${t.repo}:${t.id}`) ?? sanitizeQuotaWaitForUi({
             repo: t.repo, task: t.id, pc: t.claim.pc, role: t.claim.role, cli: 'codex', context: { claimSha: t.claim.sha },
@@ -1775,7 +2006,10 @@ export class FleetRunner {
       projects: () => this.config.projects ?? [],
       readTip: p => readBranchTip({ url: this._repoUrl(p), branch: p.branch ?? 'dev', sshKeyPath: p.sshKeyPath }),
       onChange: async ({ repo }) => {
-        if ((this.config.trigger?.mode ?? 'direct') === 'bell-sse') return this.evaluateReliably(repo, { source: 'bell' });
+        if ((this.config.trigger?.mode ?? 'direct') === 'bell-sse') {
+          this._belled.add(repo);
+          return this.evaluateReliably(repo, { source: 'bell' });
+        }
         // Looking once a minute is the retry.
         const failed = (await this.evaluateRepo(repo))?.decisions?.find(d => d.error);
         if (failed) throw new Error(failed.error);
@@ -1793,12 +2027,33 @@ export class FleetRunner {
     });
   }
 
+  // The cloud server only passes on what GitHub tells it, and most projects never had that set up there. So the main
+  // computer also looks at them itself, and tells the others about new commits.
+  _startLookout() {
+    this.lookout?.stop();
+    this.lookout = null;
+    if (this.config.trigger?.mode !== 'bell-sse' || resolveEffectiveNodeRole(this.config) === 'worker') return;
+    this.lookout = new BranchPollTrigger({
+      pollIntervalMs: 30_000,
+      fullCheckMs: Infinity, // the other trigger does that
+      projects: () => (this.config.projects ?? []).filter(p => !parseStoreUrl(this._repoUrl(p)) && !this._belled.has(p.repo)),
+      readTip: p => readBranchTip({ url: this._repoUrl(p), branch: p.branch ?? 'dev', sshKeyPath: p.sshKeyPath, claims: true }),
+      onChange: async ({ repo, sha, before }) => {
+        if (!before) return; // everything was looked at when starting
+        if (before.split(' ')[0] !== sha.split(' ')[0]) this.nudgePeersFn?.(repo, { direct: false });
+        await this.evaluateReliably(repo, { source: 'lookout' });
+      },
+    });
+    this.lookout.start();
+  }
+
   reloadTrigger() {
     if (this.trigger) {
       try { this.trigger.stop(); } catch { /* ignore */ }
     }
     this.trigger = this._buildTrigger();
     this.trigger.start();
+    this._startLookout();
     this._emit('trigger_reloaded', { mode: this.config.trigger?.mode ?? 'direct' });
   }
 
@@ -1808,12 +2063,14 @@ export class FleetRunner {
     if (mergeBy && !['computer', 'github'].includes(mergeBy)) throw new Error('合并方式只能选这台电脑（computer）或 GitHub（github）');
     const slug = normalizeRepoSlug(repo);
     const known = (this.config.projects ?? []).find(p => p.repo === slug);
+    const at = this.codeUrl(slug);
+    if (parseStoreUrl(at) && mergeBy === 'github') throw new Error('这个项目没存在 GitHub 上，只能由电脑来合并');
     const out = await prepareProject({
-      repo: slug, url: known?.url ?? null, sshKeyPath: known?.sshKeyPath ?? null,
+      repo: slug, url: at, sshKeyPath: known?.sshKeyPath ?? null,
       branch: String(branch || known?.branch || 'dev').trim(), taskSource: taskSource || 'markdown-plan', replace: replace === true,
-      mergeBy, computer: this.config.pc, prefer: this.config.setup?.merge ?? 'computer',
+      mergeBy, computer: this.config.pc, prefer: parseStoreUrl(at) ? 'computer' : this.config.setup?.merge ?? 'computer',
     });
-    this._rememberMergeFor(slug, out);
+    this._rememberMergeFor(slug, { ...out, url: at });
     this._writeAudit({ event: 'project_prepared', repo: slug, branch: out.branch, files: out.files });
     if (known) await this.evaluateRepo(slug).catch(() => {});
     if (this._started) this.mergeDesk.check(slug, { now: true }).catch(() => {});
@@ -1821,11 +2078,11 @@ export class FleetRunner {
   }
 
   // A project can live on another computer only and still have its work merged here.
-  _rememberMergeFor(repo, { branch, mergeBy, mergeComputer }) {
+  _rememberMergeFor(repo, { branch, mergeBy, mergeComputer, url = null }) {
     const rest = (this.config.mergeFor ?? []).filter(m => m.repo !== repo);
     const here = mergeBy === 'computer' && mergeComputer === this.config.pc;
     if (!here && rest.length === (this.config.mergeFor ?? []).length) return;
-    this.config.mergeFor = here ? [...rest, { repo, branch }] : rest;
+    this.config.mergeFor = here ? [...rest, { repo, branch, ...(url ? { url } : {}) }] : rest;
     this.saveConfig();
   }
 
@@ -1835,10 +2092,38 @@ export class FleetRunner {
     return { template, teamTemplates: this.getSanitizedConfig().teamTemplates };
   }
 
+  // Where this computer gets a project from: another address (one of the person's own computers) or null for GitHub.
+  async setProjectStore(repo, { url = null, entry = null } = {}) {
+    const slug = normalizeRepoSlug(repo);
+    if (url && !parseStoreUrl(url)) throw new Error('存放地址不对');
+    if (entry) this.codeStore.learn(entry);
+    this._commitConfig(next => {
+      for (const p of [...(next.projects ?? []), ...(next.mergeFor ?? [])]) {
+        if (p.repo !== slug) continue;
+        if (url) p.url = url; else delete p.url;
+      }
+      // Also for a project this computer is given later.
+      next.where = { ...next.where, [slug]: url ?? undefined };
+    });
+    this._evalErrors.delete(slug);
+    this.codeStore.sync();
+    this._emit('config_updated', { config: this.getSanitizedConfig() });
+    this._writeAudit({ event: 'project_store', repo: slug, store: url ? storeName(parseStoreUrl(url).id) : 'GitHub' });
+    if (this._started) this.evaluateRepo(slug).catch(() => {});
+    return { ok: true };
+  }
+
+  // null: it is on GitHub.
+  codeUrl(repo) {
+    return (this.config.projects ?? []).find(p => p.repo === repo)?.url ?? this.config.where?.[repo] ?? this.codeStore.urlOf(repo);
+  }
+
   async upsertProject(input = {}) {
+    input = { ...input, url: this.codeUrl(String(input.repo ?? '').trim()) };
     const knownClis = this.adapters?.size > 0 ? [...this.adapters.keys()] : null;
     const { project } = this._commitConfig(next => applyProjectUpsert(next, { ...input, knownClis }));
     const { repo } = project;
+    this.codeStore.sync();
     if ((this._started || this.trigger) && (this.config.trigger?.mode ?? 'direct') !== 'bell-sse') {
       this.reloadTrigger();
     }
@@ -1900,7 +2185,7 @@ export class FleetRunner {
     if (touchesProtected) {
       return { freedMb: 0, note: '还有等待额度恢复的未完成改动，代码副本先留着' };
     }
-    if (readJsonSafe(this.queueFile, []).some?.(q => mine.includes(q.workspaceDir))) return { freedMb: 0, note: '还有做完的成果没推到 GitHub，代码副本先留着' };
+    if (readJsonSafe(this.queueFile, []).some?.(q => mine.includes(q.workspaceDir))) return { freedMb: 0, note: '还有做完的成果没交上去，代码副本先留着' };
     let bytes = 0;
     for (const d of [path.join(this.mirrorsDir, `${repo.replace(/[^a-zA-Z0-9._-]/g, '_')}.git`), ...mine]) {
       if (!fs.existsSync(d)) continue;
@@ -2343,8 +2628,10 @@ export class FleetRunner {
     await this.refreshDoctor();
     this.trigger = this._buildTrigger();
     this.trigger.start();
+    this._startLookout();
     this.signinService.start();
     this.mergeDesk.start();
+    this.codeStore.start();
     const docTimer = setInterval(() => this.refreshDoctor().catch(() => {}), 60 * 60_000);
     docTimer.unref?.();
     this._docTimer = docTimer;
@@ -2398,7 +2685,9 @@ export class FleetRunner {
     this._quotaWaitTimer = null;
     this.signinService?.stop();
     this.mergeDesk.stop();
+    this.codeStore.stop();
     this.trigger?.stop();
+    this.lookout?.stop();
     for (const run of this.activeRuns.values()) run.kill?.();
   }
 }

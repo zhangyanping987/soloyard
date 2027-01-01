@@ -9,6 +9,8 @@ import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { parseStoreUrl, storeGitEnv, storeName } from './code-link.mjs';
+import { inUseText, programsIn } from './leftovers.mjs';
 import { buildGitAuthEnv } from './github-auth.mjs';
 import { SCHEMA_VERSION, formatUtcIso, readJsonSafe, writeJsonAtomic } from './state.mjs';
 
@@ -52,6 +54,15 @@ export function isOfflineError(err) {
   return OFFLINE_RE.test(`${err?.stderr ?? ''} ${err?.message ?? ''} ${err?.code ?? ''}`);
 }
 
+const gitEnv = env => mergeGitConfigEnv({
+  ...process.env,
+  GIT_TERMINAL_PROMPT: '0',
+  GCM_INTERACTIVE: 'never',
+  GIT_OPTIONAL_LOCKS: '0',
+  LANGUAGE: 'en',
+  ...env,
+}, storeGitEnv());
+
 export function gitExec(cwd, args, { env = {}, input, timeoutMs = 120_000 } = {}) {
   return execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
     cwd,
@@ -61,14 +72,7 @@ export function gitExec(cwd, args, { env = {}, input, timeoutMs = 120_000 } = {}
     maxBuffer: 1 << 26,
     windowsHide: true,
     stdio: [input !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-    env: {
-      ...process.env,
-      GIT_TERMINAL_PROMPT: '0',
-      GCM_INTERACTIVE: 'never',
-      GIT_OPTIONAL_LOCKS: '0',
-      LANGUAGE: 'en',
-      ...env,
-    },
+    env: gitEnv(env),
   });
 }
 
@@ -80,14 +84,7 @@ export function gitExecAsync(cwd, args, { env = {}, input, timeoutMs = 120_000 }
       timeout: timeoutMs,
       maxBuffer: 1 << 26,
       windowsHide: true,
-      env: {
-        ...process.env,
-        GIT_TERMINAL_PROMPT: '0',
-        GCM_INTERACTIVE: 'never',
-        GIT_OPTIONAL_LOCKS: '0',
-        LANGUAGE: 'en',
-        ...env,
-      },
+      env: gitEnv(env),
     }, (err, stdout, stderr) => {
       if (err) {
         // A stalled connection ends with our own kill, which git reports as a bare failure.
@@ -308,6 +305,8 @@ export async function runWithNetworkFallbackAsync(fn, remoteUrl = '') {
   throw lastErr ?? new Error('GitHub network fallback failed');
 }
 
+const mirrorUrls = new Map(); // mirror -> where it gets its project from
+
 export async function ensureMirror(mirrorsDir, repo, remoteUrl, { sshKeyPath = null } = {}) {
   const safeName = repo.replace(/[^a-zA-Z0-9._-]/g, '_') + '.git';
   const mirrorPath = path.join(mirrorsDir, safeName);
@@ -318,6 +317,12 @@ export async function ensureMirror(mirrorsDir, repo, remoteUrl, { sshKeyPath = n
       fs.rmSync(mirrorPath, { recursive: true, force: true }); // what a broken-off clone left behind
       return gitExecAsync(mirrorsDir, ['clone', '--bare', remoteUrl, mirrorPath], { env: { ...env, ...extra }, timeoutMs: 10 * 60_000 });
     }, remoteUrl);
+    mirrorUrls.set(mirrorPath, remoteUrl);
+  } else if (mirrorUrls.get(mirrorPath) !== remoteUrl) {
+    // The project has moved, to one of the person's own computers or back.
+    const now = await gitExecAsync(mirrorPath, ['config', 'remote.origin.url']).then(t => t.trim(), () => '');
+    if (now !== remoteUrl && (parseStoreUrl(now) || parseStoreUrl(remoteUrl))) await gitExecAsync(mirrorPath, ['remote', 'set-url', 'origin', remoteUrl]);
+    mirrorUrls.set(mirrorPath, remoteUrl);
   }
   return mirrorPath;
 }
@@ -342,9 +347,17 @@ async function letGoOfBranch(mirrorPath, branchName) {
 export function preserveBrokenWorkspace(workspaceDir) {
   const recovery = fs.mkdtempSync(path.join(path.dirname(workspaceDir), '.recovery-'));
   const backup = path.join(recovery, path.basename(workspaceDir));
-  fs.renameSync(workspaceDir, backup);
+  try {
+    fs.renameSync(workspaceDir, backup);
+  } catch (err) {
+    dropIfEmpty(recovery);
+    throw err;
+  }
   return backup;
 }
+
+// rmdir refuses a folder with anything in it, which is what keeps saved work safe.
+const dropIfEmpty = dir => { try { fs.rmdirSync(dir); } catch { /* holds something */ } };
 
 // Git for Windows may expand a short TEMP path (e.g. RUNNER~1) while Node
 // retains the short spelling. Compare canonical paths, not their display form.
@@ -382,14 +395,19 @@ async function preserveDirtyWork(workspaceDir, mirrorPath) {
   if (!tracked && !untracked.length) return null;
   const recovery = fs.mkdtempSync(path.join(path.dirname(workspaceDir), '.recovery-'));
   const backup = path.join(recovery, path.basename(workspaceDir));
-  if (tracked) {
-    await gitExecAsync(mirrorPath, ['worktree', 'move', workspaceDir, backup]);
-  } else {
-    for (const file of untracked) {
-      const dest = path.join(backup, file);
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.renameSync(path.join(workspaceDir, file), dest);
+  try {
+    if (tracked) {
+      await gitExecAsync(mirrorPath, ['worktree', 'move', workspaceDir, backup]);
+    } else {
+      for (const file of untracked) {
+        const dest = path.join(backup, file);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.renameSync(path.join(workspaceDir, file), dest);
+      }
     }
+  } catch (err) {
+    dropIfEmpty(recovery);
+    throw err;
   }
   return backup;
 }
@@ -430,24 +448,38 @@ export async function prepareRoleWorkspace(mirrorPath, workspaceDir, branchName,
   // Prevent CRLF churn on Windows laptops. Set before any file is written; worktrees share this config.
   await gitExecAsync(mirrorPath, ['config', '--local', 'core.autocrlf', 'false']);
   let recoveredPath;
-  if (await isValidGitWorktree(workspaceDir, mirrorPath)) {
-    recoveredPath = await preserveDirtyWork(workspaceDir, mirrorPath);
-  } else if (fs.lstatSync(workspaceDir, { throwIfNoEntry: false })) {
-    if (!fs.lstatSync(workspaceDir).isSymbolicLink() && fs.lstatSync(path.join(workspaceDir, '.git'), { throwIfNoEntry: false })?.isDirectory()) {
-      throw new Error('工作目录里另有 Git 仓库，请改用空目录');
+  let previousBranch = '';
+  try {
+    if (await isValidGitWorktree(workspaceDir, mirrorPath)) {
+      // Whose work is about to be put aside.
+      previousBranch = (await gitExecAsync(workspaceDir, ['symbolic-ref', '-q', '--short', 'HEAD']).catch(() => '')).trim();
+      recoveredPath = await preserveDirtyWork(workspaceDir, mirrorPath);
+    } else if (fs.lstatSync(workspaceDir, { throwIfNoEntry: false })) {
+      if (!fs.lstatSync(workspaceDir).isSymbolicLink() && fs.lstatSync(path.join(workspaceDir, '.git'), { throwIfNoEntry: false })?.isDirectory()) {
+        throw Object.assign(new Error('工作目录里另有 Git 仓库，请改用空目录'), { notInUse: true });
+      }
+      recoveredPath = preserveBrokenWorkspace(workspaceDir);
     }
-    recoveredPath = preserveBrokenWorkspace(workspaceDir);
+    await letGoOfBranch(mirrorPath, branchName);
+    if (!fs.existsSync(workspaceDir)) {
+      fs.mkdirSync(path.dirname(workspaceDir), { recursive: true });
+      // Someone may have deleted the folder to free space; git refuses to make it again until it forgets the old one.
+      await gitExecAsync(mirrorPath, ['worktree', 'prune']);
+      await gitExecAsync(mirrorPath, ['worktree', 'add', '-B', branchName, workspaceDir, baseSha], { env });
+    } else {
+      await gitExecAsync(workspaceDir, ['checkout', '-B', branchName, baseSha], { env });
+    }
+  } catch (err) {
+    // git only says "Permission denied"; who has the folder open is what can be acted on.
+    const programs = err.notInUse ? [] : await programsIn(workspaceDir);
+    const out = programs.length
+      ? Object.assign(new Error(inUseText(programs), { cause: err }), { code: 'WORKSPACE_IN_USE', programs, workspaceDir })
+      : err;
+    // Already moved aside: the next round has to hear of it.
+    if (recoveredPath) Object.assign(out, { recoveredPath, previousBranch });
+    throw out;
   }
-  await letGoOfBranch(mirrorPath, branchName);
-  if (!fs.existsSync(workspaceDir)) {
-    fs.mkdirSync(path.dirname(workspaceDir), { recursive: true });
-    // Someone may have deleted the folder to free space; git refuses to make it again until it forgets the old one.
-    await gitExecAsync(mirrorPath, ['worktree', 'prune']);
-    await gitExecAsync(mirrorPath, ['worktree', 'add', '-B', branchName, workspaceDir, baseSha], { env });
-  } else {
-    await gitExecAsync(workspaceDir, ['checkout', '-B', branchName, baseSha], { env });
-  }
-  return { workspaceDir, baseSha, branchName, ...(recoveredPath ? { recoveredPath } : {}) };
+  return { workspaceDir, baseSha, branchName, ...(recoveredPath ? { recoveredPath, previousBranch } : {}) };
 }
 
 // GitHub runs the workflow files of the commit that is pushed, before any gate can look at it. So a task branch never
@@ -945,13 +977,16 @@ export async function listActiveClaims(repoDir, { repo = '', now = Date.now(), s
   return active;
 }
 
-// The newest commit of a branch, asked without fetching anything.
-export async function readBranchTip({ url, branch, sshKeyPath = null }) {
+// The newest commit of a branch, asked without fetching anything. `claims`: followed by the tasks somebody has taken.
+export async function readBranchTip({ url, branch, sshKeyPath = null, claims = false }) {
   const out = await runWithNetworkFallbackAsync(extra => gitExecAsync(
-    os.tmpdir(), ['ls-remote', url, `refs/heads/${branch}`],
+    os.tmpdir(), ['ls-remote', url, `refs/heads/${branch}`, ...(claims ? ['refs/claims/*'] : [])],
     { env: { ...sshEnv(sshKeyPath), ...extra }, timeoutMs: 20_000 }
   ), url);
-  return out.split(/\s/)[0];
+  const refs = out.split('\n').map(l => l.trim().split(/\s+/));
+  const tip = refs.find(r => r[1] === `refs/heads/${branch}`)?.[0] ?? '';
+  // Names only: a claim is renewed all the time.
+  return tip && claims ? [tip, ...refs.filter(r => r[1]?.startsWith('refs/claims/')).map(r => r[1].slice(12))].join(' ') : tip;
 }
 
 // Can this computer read `branch` of the repository? Returns the reason if not, or '' when it can or when offline.
@@ -970,9 +1005,17 @@ export async function checkRepoReachable({ repo, url = null, branch = 'dev', ssh
 }
 
 // Plain-language reason for a failed git command. The raw text stays in audit.log.
-export function explainGitError(err, { repo = '', branch = '' } = {}) {
+export function explainGitError(err, { repo = '', branch = '', url = '' } = {}) {
   const raw = `${err?.stderr ?? ''} ${err?.message ?? err ?? ''}`.replace(/\s+/g, ' ').trim();
   const name = repo || '这个仓库';
+  // The message does not always carry the address, so the caller says which project this is about.
+  const store = parseStoreUrl(url)?.id ?? /(?:127\.0\.0\.1:\d+\/git\/|fleet:\/\/)([A-Za-z0-9._-]+)\//.exec(raw)?.[1];
+  if (store) {
+    if (/remote branch \S+ not found|couldn't find remote ref/i.test(raw)) return `${name} 里没有 ${branch || '目标'} 分支`;
+    if (/not found|\b404\b/i.test(raw)) return `${storeName(store)} 上没有 ${name} 了，到项目设置里看看它存在哪`;
+    if (isAuthError(err)) return `${storeName(store)} 不认这台电脑，到主电脑上点一次“同步到全部电脑”`;
+    if (isOfflineError(err) || err?.killed) return `连不上存代码的电脑 ${storeName(store)}，它开着机、连着网就会自动恢复`;
+  }
   if (/table header not found/i.test(raw)) return `${name} 的任务表 plan.md 读不懂：表头要是“| # | 任务 | 类型 | 状态 | 备注 |”，第一列写 #`;
   if (/remote branch \S+ not found|couldn't find remote ref (refs\/heads\/)?\S+/i.test(raw)) return `${name} 里没有 ${branch || '目标'} 分支`;
   if (/repository not found|does not exist|\b404\b/i.test(raw)) return `找不到仓库 ${name}，请核对名字，或确认登录的 GitHub 账号能看到它`;

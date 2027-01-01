@@ -1,6 +1,6 @@
 // What the AI on the main computer recommends for finished or stuck tasks, and the one click that does it.
 import {
-  ADVICE_MODES, adviceKey, adviceMode, adviceSig, knownAdvice, loadAdvice, mayApplyAlone, runAdvice, saveAdvice, waitsForUser,
+  ADVICE_MODES, adviceKey, adviceMode, adviceSig, knownAdvice, loadAdvice, mayApplyAlone, runAdvice, saveAdvice, waitingOn, waitIsOver, waitsForUser,
 } from '../lib/advice.mjs';
 import { resolveEffectiveNodeRole } from '../lib/config-store.mjs';
 import { FIXES } from '../lib/feedback.mjs';
@@ -63,7 +63,7 @@ async function think(runner, port, view, task, { working, adviseFn = runAdvice, 
   const rec = { sig: adviceSig(task), need, node, title: task.title, status: task.status, noteEnd: String(task.note ?? '').slice(-60), at: new Date().toISOString(), state: 'checking' };
   const save = patch => saveAdvice(runner.dataDir, key, Object.assign(rec, patch));
   const known = knownAdvice(task, view.tasks);
-  if (known) return save({ state: 'ready', result: known });
+  if (known) return save({ state: 'ready', result: known, waitingOn: waitingOn(known, task, view.tasks) });
   working.add(key);
   try {
     save({});
@@ -86,7 +86,7 @@ async function think(runner, port, view, task, { working, adviseFn = runAdvice, 
       const { id } = job;
       save({ ai: `${job.cli}@${job.pc}` });
       while (job?.state === 'running') { await wait(pollMs); job = runner.getDiagnosis(id); }
-      if (job?.state === 'done') { save({ state: 'ready', result: job.result }); return true; }
+      if (job?.state === 'done') { save({ state: 'ready', result: job.result, waitingOn: waitingOn(job.result, task, view.tasks) }); return true; }
       tried.push(`${job?.pc}:${job?.cli}`);
       error = job?.error || '没查成';
     }
@@ -111,7 +111,7 @@ export async function adviceRound(runner, port, opts = {}) {
     const key = adviceKey(task);
     const old = known[key];
     const again = old?.noAi && Date.now() - Date.parse(old.at) > NO_AI_RETRY_MS;
-    if (old?.sig !== adviceSig(task) || again) await think(runner, port, view, task, { ...opts, working });
+    if (old?.sig !== adviceSig(task) || again || waitIsOver(old, task, view.tasks)) await think(runner, port, view, task, { ...opts, working });
     const rec = loadAdvice(runner.dataDir)[key];
     if (mode === 'auto' && rec?.state === 'ready' && !rec.applyError && mayApplyAlone(rec.result, task)) {
       // The task may have moved on while the AI was reading.

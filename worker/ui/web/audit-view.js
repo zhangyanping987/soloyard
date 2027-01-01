@@ -7,13 +7,13 @@ const AUDIT_EVENTS = {
   dispatch_error: '没能开工', evaluate_error: '读不到任务表', intervene: '换人接手', intervene_force_release: '强制换人',
   maintenance_gc: '清理旧日志', node_pause: '暂停接活', node_resume: '恢复接活', node_role_update: '改电脑用途',
   peers_sync_projects: '把项目加到别的电脑', project_import: '导入项目', project_move: '项目换电脑', project_remove: '移除项目',
-  late_delivery_dropped: '旧成果没交', release_claim: '放开任务', run_end: '做完', run_start: '开始做', session_rename_failed: '会话没改成名', signal: '收到 GitHub 通知',
-  signin: '签到', task_dispatch: '派任务', task_dispatch_denied: '派任务被拒', task_review: '验收',
+  late_delivery_dropped: '旧成果没交', release_claim: '放开任务', run_end: '做完', run_start: '开始做', session_rename_failed: '会话没改成名', signal: '收到新改动通知',
+  sent_back: '让它接着改', signin: '签到', task_edit: '改任务', task_dispatch: '派任务', task_dispatch_denied: '派任务被拒', task_review: '验收',
 };
 const AUDIT_VALUES = {
   accept: '通过', redo: '打回', answer: '回答了提问', asked: '有事要问', done: '做完了', partial: '做了一部分', blocked: '卡住了', env_error: '登录、额度或环境有问题', aborted: '中途停了', quota_wait: '等额度恢复',
   nothing_to_do: '没有要做的', dispatched: '开工了', paused: '暂停着', disk_low: '硬盘不够', sandbox_unavailable: '文件隔离用不了', busy: '忙不过来', success: '成功', already: '签过了',
-  need_login: '要登录', failed: '失败', true: '是', false: '否',
+  need_login: '要登录', failed: '失败', sent_back: '没合进去，让它接着改', drop: '不做了', restore: '放回待做', reassign: '换人', unwait: '不再干等', true: '是', false: '否',
 };
 
 function auditText(e) {

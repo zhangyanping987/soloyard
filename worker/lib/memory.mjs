@@ -20,7 +20,7 @@ const same = (a, b) => a.replace(/[\s，。、；：,.;:]/g, '').toLowerCase() =
 export function parseMemory(text) {
   let raw = null;
   if (String(text ?? '').trim()) {
-    try { raw = JSON.parse(text); } catch { throw new Error('项目记忆文件坏了，到 GitHub 上看看 .agent-fleet/memory.json'); }
+    try { raw = JSON.parse(text); } catch { throw new Error('项目里的经验文件 .agent-fleet/memory.json 坏了，读不出来，要把这个文件改好'); }
   }
   const records = (Array.isArray(raw?.records) ? raw.records : []).filter(r => r?.id && r.text && ['candidate', 'active', 'archived'].includes(r.status));
   return { enabled: raw?.enabled !== false, records };

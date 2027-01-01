@@ -17,6 +17,7 @@ import { detectLocalCliAuth, getCliLoginMeta, listCliEnvKeyNames, loadCliEnv } f
 import { assertCliEnabled } from './config-store.mjs';
 import { appsWithoutCli, formatRecommended, listAiApps, recommendClis } from './desktop-apps.mjs';
 import { listPlugins, pluginAllows } from './plugins.mjs';
+import { scanRecoveryWorkspaces } from './maintenance.mjs';
 import { detectHardware, findBinary, getSandboxCapability, sanitizeEnv, spawnProcess, wrapSandbox, removeTempDir } from './platform.mjs';
 import { readJsonSafe, writeJsonAtomic } from './state.mjs';
 
@@ -89,6 +90,17 @@ export function diskAlert(freeGb, minFreeDiskGb = MIN_FREE_DISK_GB) {
   };
 }
 
+export function recoveryAlert(scan, { warnGb = 1 } = {}) {
+  if (!scan || !scan.count || (scan.totalGb < warnGb && !scan.staleCount)) return null;
+  return {
+    level: 'warn',
+    code: 'recovery_leftovers',
+    conclusion: `旧暂存目录（${scan.count} 个）共占 ${scan.totalGb}GB 磁盘`,
+    action: '确认里面没有要留的改动后，可到数据目录 workspaces/.recovery-* 手动删掉腾出空间',
+    fixCommand: '',
+  };
+}
+
 export async function runDoctor(config = {}, { smoke = false, baseDir = process.cwd() } = {}) {
   const dataDir = config.dataDir ?? path.join(os.homedir(), '.agent-fleet-data');
   const minFreeDiskGb = config.minFreeDiskGb ?? MIN_FREE_DISK_GB;
@@ -99,6 +111,9 @@ export async function runDoctor(config = {}, { smoke = false, baseDir = process.
   const alerts = [];
   const disk = diskAlert(hw.freeDiskGb, minFreeDiskGb);
   if (disk) alerts.push(disk);
+  const recovery = scanRecoveryWorkspaces(path.join(dataDir, 'workspaces'));
+  const recAlert = recoveryAlert(recovery);
+  if (recAlert) alerts.push(recAlert);
 
   // Probe declared local capabilities (e.g. ComfyUI)
   const localTools = {};
@@ -370,6 +385,7 @@ export async function runDoctor(config = {}, { smoke = false, baseDir = process.
     discoveredClis,
     recommendedClis,
     appsWithoutCli: appsWithoutCli(apps).filter(a => !adapters.has(a.toLowerCase().replace(' ', '-'))),
+    recovery,
     alerts,
   };
 }

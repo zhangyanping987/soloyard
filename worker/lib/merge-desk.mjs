@@ -6,6 +6,7 @@ import { ensureMirror, gitExecAsync, runWithNetworkFallbackAsync, sshEnv } from 
 import { resolveActiveGithubToken } from './github-auth.mjs';
 import { listFinishedWork, mergeFinishedWork } from './local-merge.mjs';
 import { resolveEffectiveNodeRole } from './config-store.mjs';
+import { parseStoreUrl } from './code-link.mjs';
 import { CLI_SANDBOX_STATE_MAP, sanitizeEnv, spawnProcess, wrapSandbox } from './platform.mjs';
 import { withoutAiKeys } from './plugins.mjs';
 import { scrubKeys } from './feedback.mjs';
@@ -46,6 +47,7 @@ export class MergeDesk {
     this.waiting = new Map(); // repo -> Map(branch@sha -> { since, why })
     this.notBefore = new Map(); // branch@sha -> ms, for work whose tests cannot run here right now
     this.tookOver = new Map(); // repo -> ms
+    this.by = new Map(); // repo -> { onGithub, computer }: who merges it, '' when GitHub does
     this.busy = null;
   }
 
@@ -102,7 +104,8 @@ export class MergeDesk {
     const mirror = await ensureMirror(runner.mirrorsDir, repo, url, at);
     const refresh = () => runWithNetworkFallbackAsync(extra => gitExecAsync(mirror, ['fetch', '-q', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { env: { ...sshEnv(at.sshKeyPath), ...extra } }), url);
     if (!runner.config.projects?.includes(project) && !readPolicy(mirror, branch)) await refresh();
-    let { duty } = this._duty(project, mirror);
+    let { duty, policy } = this._duty(project, mirror);
+    this.by.set(repo, { onGithub: !parseStoreUrl(url), computer: policy?.mergeBy === 'computer' ? policy.mergeComputer ?? '' : '' });
     if (duty === 'none') { this.waiting.delete(repo); return; }
     if (this.now() - (this.lastLook.get(repo) ?? 0) < (duty === 'merge' ? OFTEN : SELDOM)) return;
     this.lastLook.set(repo, this.now());
@@ -140,7 +143,7 @@ export class MergeDesk {
     let out;
     try {
       out = await mergeFinishedWork({
-        ...at, mirror, target: branch, branch: work.branch, sha: work.sha, hmacSecret,
+        ...at, mirror, pc: runner.config.pc, target: branch, branch: work.branch, sha: work.sha, hmacSecret,
         mine: () => this._duty(project, mirror).duty === by,
         workRoot: path.join(runner.dataDir, 'merging'), runTests: async t => { const r = await this._runTests(t); tail = r.tail ?? ''; return r; },
       });
@@ -150,6 +153,7 @@ export class MergeDesk {
       return;
     }
     runner._writeAudit({ event: 'local_merge', repo: project.repo, branch: work.branch, by, ...out, ...(out.result === 'merged' ? {} : { tail }) });
+    if (out.result === 'sent_back') runner._writeAudit({ event: 'sent_back', repo: project.repo, task: out.task, note: out.why });
     if (out.result === 'again') { this.lastLook.delete(project.repo); return; }
     if (out.result === 'cannot_test') {
       Object.assign(seen, { cannot: out.why, task: out.task });
@@ -197,13 +201,14 @@ export class MergeDesk {
       });
     }
     for (const [repo, waiting] of this.waiting) {
+      const { onGithub = true, computer = '' } = this.by.get(repo) ?? {};
       const list = [...waiting.values()];
       const stuck = list.find(w => w.cannot);
       if (stuck) {
         out.push({
           level: 'bad', code: 'merge_cannot_test', repo, task: stuck.task,
           conclusion: `${shortName(repo)} 的 #${stuck.task} 做完了，但这台电脑跑不了它的测试，还没合并`,
-          action: `${stuck.cannot}。装好以后会自动再试，也可以在项目设置里改由 GitHub 合并`,
+          action: `${stuck.cannot}。装好以后会自动再试${onGithub ? '，也可以在项目设置里改由 GitHub 合并' : ''}`,
         });
         continue;
       }
@@ -213,7 +218,8 @@ export class MergeDesk {
       out.push({
         level: 'warn', code: 'merge_waiting', repo,
         conclusion: `${shortName(repo)} 有 ${old.length} 份做完的活，等了半小时还没合并`,
-        action: `${why ? `最近一次没合成：${why}。` : ''}负责合并的电脑可能关着，或者 GitHub 那边没通过；可以改由这台电脑合并`,
+        action: `${why ? `最近一次没合成：${why}。` : ''}${!computer ? '负责合并的电脑可能关着，或者 GitHub 那边没通过；可以改由这台电脑合并'
+          : computer === this.runner.config.pc ? '看看这台电脑跑测试要用的东西齐不齐' : `看看 ${computer} 是不是关机或断网了；也可以改由这台电脑合并`}`,
       });
     }
     return out;

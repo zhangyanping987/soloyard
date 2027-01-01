@@ -35,14 +35,13 @@ async function fillQuota(cli, accountId, nodeId = 'local', after = () => {}) {
 
 async function deleteCliAccount(cli, id) {
   if (!await askConfirm(`移除 ${cliLabel(cli)} 的这个账号？`, '在这里填过的密钥会一起删掉。平台上的账号本身不受影响。', { okText: '移除', danger: true })) return false;
-  try {
+  const done = await withBusy(document.querySelector('[data-acct-do="drop"]'), '正在移除...', async () => {
     const { accounts } = await postJson(`/api/accounts?cli=${encodeURIComponent(cli)}&id=${encodeURIComponent(id)}`, undefined, 'DELETE');
     state.accounts = accounts;
     acctCache.set('local', accounts);
-  } catch (err) {
-    showBoxError('acctError', err.message);
-    return false;
-  }
+    return true;
+  }, 'acctError');
+  if (!done) return false;
   refreshAcctLists();
   showToast('账号已移除');
   return true;
@@ -81,18 +80,14 @@ document.getElementById('btnSaveAddAccount')?.addEventListener('click', async ()
   if (!cli || !id) return showBoxError('accountsError', '先选 AI 工具，再填账号代号');
   const payload = { cli, id, label: label || id, mode, priority };
   if (envKey && envVal) payload.env = { [envKey]: envVal };
-  const res = await fetch(apiUrl('/api/accounts', 'local'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  }).then(async r => ({ ok: r.ok, data: await r.json() }));
-  if (!res.ok) return showBoxError('accountsError', res.data.error || '添加失败');
+  const added = await withBusy(document.getElementById('btnSaveAddAccount'), '正在添加...', () => postJson(apiUrl('/api/accounts', 'local'), payload), 'accountsError');
+  if (!added) return;
   document.getElementById('acctId').value = '';
   document.getElementById('acctLabel').value = '';
   document.getElementById('acctEnvVal').value = '';
   document.getElementById('addAccountForm').style.display = 'none';
-  state.accounts = res.data.accounts;
-  acctCache.set('local', res.data.accounts);
+  state.accounts = added.accounts;
+  acctCache.set('local', added.accounts);
   refreshAcctLists();
   showToast('账号已添加，接着登录');
   openAccountWindow('local', cli, id);

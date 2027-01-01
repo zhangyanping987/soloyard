@@ -54,7 +54,7 @@
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;width:100%;">
       <div>
         <h2 style="margin:0 0 4px;" id="obTitle">还没有加入项目</h2>
-        <div class="hint" id="obHint">跟着向导一步步来：登录 GitHub、选 AI 工具、选项目。不确定的可以先跳过。</div>
+        <div class="hint" id="obHint">跟着向导一步步来：选 AI 工具、选项目。项目放 GitHub（要登录）或存在自己电脑上都行，不确定的可以先跳过。</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button type="button" class="primary" id="obGuide" onclick="location.href='/guide'">打开安装向导</button>
@@ -110,7 +110,7 @@
     <select id="pmTargetNode"></select>
   </div>
   <div id="ghPickerNeedLogin" class="banner" style="display:none;margin-bottom:10px;">
-    <div>登录 GitHub 后可以直接点选你的项目，私有的也行</div>
+    <div>项目在 GitHub 上的话，登录后可以直接点选，私有的也行</div>
     <button type="button" class="sm primary" id="pmLoginGh">登录 GitHub</button>
   </div>
   <div class="field" id="ghPickerWrap" style="display:none;">
@@ -120,11 +120,13 @@
     </div>
     <input id="ghRepoSearch" placeholder="搜索仓库名..." />
     <div class="repo-list" id="ghRepoList"></div>
-    <details id="pmNewRepo" style="margin-top:6px;"><summary>还没有项目？新建一个</summary>
-      <div style="display:flex;gap:8px;margin-top:6px;"><input id="pmNewRepoName" placeholder="英文名，例如 my-shop" /><button type="button" class="sm primary" id="pmCreateRepo" style="white-space:nowrap;">建好并选中</button></div>
-      <div class="hint">会在你的 GitHub 里建一个别人看不到的私有项目。</div>
-    </details>
   </div>
+  <details class="field" id="pmNewRepo"><summary>还没有项目，或者不想用 GitHub？新建一个</summary>
+    <input id="pmNewRepoName" aria-label="新项目的英文名" placeholder="英文名，例如 my-shop" style="margin-top:6px;" />
+    <input id="pmNewFolder" aria-label="已有的文件夹" placeholder="已经有文件了？填文件夹的完整路径（可不填）" style="margin-top:6px;" />
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;"><button type="button" class="sm primary" id="pmCreateHere">存在这台电脑</button><button type="button" class="sm" id="pmCreateRepo">建在我的 GitHub</button></div>
+    <div class="hint">存在这台电脑：不用 GitHub 账号，免费，这台电脑要开着。建在 GitHub：别人看不到的私有项目，文件夹里的东西要自己传上去。</div>
+  </details>
   <div class="field">
     <label for="pmRepo">或者直接粘贴项目网址</label>
     <input id="pmRepo" placeholder="例如 https://github.com/账号名/项目名" />
@@ -159,6 +161,11 @@
     <label for="pmMergeBy">做完的活由谁测试并合并</label>
     <select id="pmMergeBy"></select>
     <div class="hint" id="pmMergeHint"></div>
+  </div>
+  <div class="field" id="pmStoreWrap" style="display:none;">
+    <label>代码和任务表存在哪</label>
+    <div id="pmStore"></div>
+    <div class="hint">存在自己电脑上无需云端仓库；请保持该电脑开机不休眠，断网期间已领任务不受影响，恢复联网自动接上。</div>
   </div>
   <div class="field" id="pmSyncPeersWrap" style="display:none;">
     <label class="inline-check" style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-weight:500;">
@@ -504,6 +511,7 @@
           </div>
           <div class="settings-grid" style="margin-top:4px;">
             <label class="check-line"><input type="checkbox" id="rmReviewAutoRework" checked /> 开启自动返工</label>
+            <label class="check-line"><input type="checkbox" id="rmReviewFallbackCooldown" /> 主验收 AI 限额/冷却时自动切备用 AI</label>
             <div class="field" style="margin:0;">
               <label for="rmReviewMaxRework">自动返工上限（次，超过后升级）</label>
               <input id="rmReviewMaxRework" type="number" min="0" max="10" value="2" />
@@ -553,7 +561,7 @@
             </label>
             <label class="radio-card" id="rcDirect">
               <input type="radio" name="rmMode" value="direct" />
-              <span><b>自己定时看</b><br/><span class="hint">不用服务器，每分钟看一次 GitHub</span></span>
+              <span><b>自己定时看</b><br/><span class="hint">不用服务器，每分钟看一次有没有新改动</span></span>
             </label>
           </div>
           <div id="rmBellFields">
@@ -664,7 +672,7 @@
     <button type="button" class="close-x" aria-label="关闭" onclick="document.getElementById('grokBotModal').close()">✕</button>
   </div>
   <div class="err-box" id="gbError"></div>
-  <p class="hint" style="margin:0 0 12px;">接好后，有任务时直接叫醒它；它做完推到 GitHub 的临时分支，再走平常的检查和验收。</p>
+  <p class="hint" style="margin:0 0 12px;">接好后，有任务时直接叫醒它；它做完推到 GitHub 的临时分支，再走平常的检查和验收。它在云上干活，只能做存在 GitHub 上的项目。</p>
   <div class="field">
     <b>先选对电脑</b>
     <div class="hint">Grok Bot 通过网址接活，Grok Build 用本机命令行。每个 Bot 只接一次。用显卡或本机软件时，请在 Bot 绑定的电脑接入，干活期间别切换电脑。纯云端任务选一台常开电脑即可。</div>

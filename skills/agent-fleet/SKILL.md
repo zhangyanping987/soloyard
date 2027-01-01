@@ -33,6 +33,7 @@ description: Operate, monitor, diagnose, and dispatch coding tasks across a mult
    - `fleet_cli_toggle`: Enable or disable a CLI adapter (`name`, `disabled`, `node`, `operator`, `reason`).
    - `fleet_remove_project`: Remove a watched repository (`repo`, `node`, `operator`, `reason`).
    - `fleet_accounts`: Inspect multi-account pool/quotas/credits (`action: "list"`), run read-only quota check (`"check"`), or switch active account locally (`"switch"`). Deleting accounts and entering raw keys remain human-only in Web UI.
+   - `fleet_task_edit`: drop a task, bring a dropped one back, hand it to another role, or stop it waiting for a dropped task (`action` drop/restore/reassign/unwait). Not while someone is working on it.
    - `fleet_task_review`: Accept a finished task, send it back, or answer the question a blocked task carries (`verdict` accept/redo/answer, `note`; `selected` names the chosen pictures). Leads review their own repository.
    - `fleet_memory`: What a project has settled on (`list`, `add`, `confirm`, `edit`, `archive`); every new task of that project reads the confirmed lines. Only record what the user or the lead decided, one short conclusion with its source.
    - `fleet_ops`: Cluster ops (`stats` for how each AI does, `audit`, `gc`, `sync_github`, `config`), plus `feedback` (problems users reported from the web page, with the AI's diagnosis and proposed patch; review the patch, never apply it blindly) and `feedback_reply` (tell the user what was done).

@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { parseStoreUrl } from './code-link.mjs';
 import { gitExecAsync, runWithNetworkFallbackAsync, sshEnv } from './git-engine.mjs';
 
 export const WEBHOOK_ENV = { url: 'GROK_BOT_URL', key: 'GROK_BOT_KEY' };
@@ -77,6 +78,7 @@ export function classifyWebhookError(output, code, displayName) {
     refused: { kind: 'access_blocked', conclusion: `${displayName} 没接这次请求`, action: '打开它的自动任务，看是不是暂停了、网址有没有换' },
     silent: { kind: 'no_answer', conclusion: `${displayName} 一直没交活`, action: '打开它的对话，看看是否在等你批准，再检查 GitHub 推送权限和同账号其他 Bot 的额度' },
     base: { kind: 'no_answer', conclusion: `${displayName} 交回来的不是接着起点做的`, action: '看运行日志，打回重做' },
+    own: { kind: 'access_blocked', conclusion: `${displayName} 在云上干活，读不到存在自己电脑上的项目`, action: '给这个岗位换一个装在电脑上的 AI，或者把项目搬回 GitHub' },
     push: { kind: 'git_error', retryable: true, conclusion: '没能把任务的起点放到 GitHub', action: '会自动再试；一直不行就看这台电脑能不能推送这个仓库' },
   }[mark];
   return known ? { retryable: false, cooldownMs: 0, ...known } : { kind: 'unknown', retryable: false, cooldownMs: 0, conclusion: `叫 ${displayName} 时出错`, action: '看运行日志找原因' };
@@ -124,6 +126,7 @@ export function runWebhookJob({ cwd, env = {}, prompt, title = '', sshKeyPath = 
     }
 
     const remote = (await git(['remote', 'get-url', 'origin'])).trim();
+    if (parseStoreUrl(remote)) { fail('[webhook:own]'); return done(1); }
     const online = args => runWithNetworkFallbackAsync(extra => git(args, extra), remote);
     const base = (await git(['rev-parse', 'HEAD'])).trim();
     const branch = `handoff/${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;

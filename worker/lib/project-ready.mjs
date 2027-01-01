@@ -90,7 +90,7 @@ export async function prepareProject({ repo, url = null, branch = 'dev', sshKeyP
       }
       const raw = `${err?.stderr ?? ''} ${err?.message ?? ''}`;
       if (attempt < 3 && /non-fast-forward|fetch first|cannot lock ref/i.test(raw)) continue;
-      throw new Error(explainGitError(err, { repo, branch }), { cause: err });
+      throw new Error(explainGitError(err, { repo, branch, url: opts.remoteUrl }), { cause: err });
     }
   }
 }

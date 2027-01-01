@@ -85,7 +85,7 @@ curl -fsSL https://raw.githubusercontent.com/zhangyanping987/soloyard/main/scrip
    - 配置后台开机自启（`systemd --user` / `launchd`）；
    - 自动将 `soloyard` MCP 与 Skill 集成到本机已安装的 Claude Code / Antigravity / Codex 等客户端。
 2. **验证服务与面板**：浏览器打开 `http://127.0.0.1:4310`。
-3. **登录 GitHub**：点顶部「登录 GitHub」，按提示授权（或粘贴带 `repo, workflow` 权限的 Token）。
+3. **登录 GitHub**（项目存在自己电脑上的可跳过）：点顶部「登录 GitHub」，按提示授权（或粘贴带 `repo, workflow` 权限的 Token）。
 4. **连接门铃（如已完成 Step 1）**：在「⋯ → 安装向导」的“连接云服务器”填入 `https://relay.example.com/bell` 和主节点 Token 保存。
 
 ---

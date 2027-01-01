@@ -37,10 +37,11 @@ function projectDisplayLabel(repo) {
 
 function buildLeadPrompt(repo) {
   const label = projectDisplayLabel(repo);
+  const kept = getProjectMeta(repo)?.store;
   return [
     `你是「${label} | 负责人」（项目仓库：\`${repo}\`）。`,
     '1. 如果你在本机（已接 soloyard MCP）：直接用 `fleet_tasks` / `fleet_task_add` / `fleet_task_review` / `fleet_intervene` / `fleet_task_logs` 看进度、派任务、验收和处理卡住的任务。',
-    '2. 如果你在云端会话：按仓库里的 `AGENTS.md` 和 `plan.md` 通过 GitHub 派任务，推到项目的工作分支就会自动叫醒电脑。',
+    kept ? `2. 这个项目的代码和任务表存在 ${kept.name}，不在 GitHub 上。要看代码，先在本机运行 \`soloyard clone ${repo}\`；云端会话读不到它。` : '2. 如果你在云端会话：按仓库里的 `AGENTS.md` 和 `plan.md` 通过 GitHub 派任务，推到项目的工作分支就会自动叫醒电脑。',
     '3. 一件事只由一个人说：你只管这个项目的方案、排期、验收和返工；挑图、合并 main、花钱这类事在这里直接问我。',
     '4. 我每提新要求，先看还没开始的任务，重复的合并、同类的连着排，正在做的不动，然后再派。',
     '5. 现在先告诉我这个项目的进度、等我验收的和卡住的，以及你建议下一步做什么。',
@@ -356,7 +357,7 @@ async function openProjectModal(repoToEdit = null, nodeId = null) {
   document.getElementById('pmTitle').textContent = proj ? `${proj.displayName || proj.repo} 的设置` : '加入项目';
   document.getElementById('pmRepo').value = proj?.repo ?? '';
   document.getElementById('pmRepo').disabled = Boolean(proj);
-  document.querySelector('label[for=pmRepo]').textContent = proj ? 'GitHub 上的项目' : '或者直接粘贴项目网址';
+  document.querySelector('label[for=pmRepo]').textContent = proj ? '项目' : '或者直接粘贴项目网址';
   const dnEl = document.getElementById('pmDisplayName');
   if (dnEl) dnEl.value = proj?.displayName ?? '';
   document.getElementById('pmBranch').value = proj?.branch ?? 'dev';
@@ -399,8 +400,11 @@ async function openProjectModal(repoToEdit = null, nodeId = null) {
   // Read from the project itself; until then there is nothing to choose from.
   const merging = proj?.ownMerging ? null : proj?.merging;
   const showMerge = () => { document.getElementById('pmMergeWrap').style.display = proj ? (merging ? 'block' : 'none') : document.getElementById('pmPrepare').checked ? 'block' : 'none'; };
-  FleetMerge.fill(document.getElementById('pmMergeBy'), document.getElementById('pmMergeHint'), merging ?? (proj ? null : { by: state.localConfig?.setup?.merge ?? 'computer', computer: state.localConfig?.pc ?? state.config?.pc }), state.localConfig?.pc ?? state.config?.pc);
+  FleetMerge.fill(document.getElementById('pmMergeBy'), document.getElementById('pmMergeHint'), merging ?? (proj ? null : { by: state.localConfig?.setup?.merge ?? 'computer', computer: state.localConfig?.pc ?? state.config?.pc }), state.localConfig?.pc ?? state.config?.pc, !proj?.store);
   state.mergeWas = proj ? document.getElementById('pmMergeBy').value : null;
+  document.getElementById('pmNewRepo').style.display = proj ? 'none' : '';
+  document.getElementById('pmCreateRepo').style.display = state.github?.loggedIn ? '' : 'none';
+  showStore(proj);
   document.getElementById('pmPrepare').onchange = showMerge;
   showMerge();
 
@@ -483,7 +487,9 @@ document.getElementById('ghBtnRefreshRepos2').onclick = async () => {
   showToast(`已拉取 ${state.ghRepos?.length ?? 0} 个仓库`);
 };
 document.getElementById('ghBtnLogout').onclick = async () => {
-  if (!await askConfirm('退出 GitHub？', '退出后这台电脑读不到私有项目，也接不了活，要重新登录才行。', { okText: '退出', danger: true })) return;
+  const hit = [...new Set(knownProjects().filter(p => usesGithub([p])).map(p => projectDisplayLabel(p.repo)))];
+  const effect = hit.length ? `这些项目放在 GitHub 上或由 GitHub 合并：${hit.join('、')}。退出后这台电脑读不到它们，也接不了它们的活，要重新登录才行。` : '现在没有项目用到 GitHub，退出不影响干活。';
+  if (!await askConfirm('退出 GitHub？', effect, { okText: '退出', danger: true })) return;
   await fetch(apiUrl('/api/github/logout'), { method: 'POST' });
   state.ghRepos = null;
   await refresh({ includeGithub: true });
@@ -632,49 +638,112 @@ function pickTeam(key) {
   document.getElementById('pmReviewMode').value = team?.reviewMode === 'manual' ? 'manual' : '';
 }
 document.getElementById('pmTeams').onclick = async e => {
-  if (e.target.closest('[data-team-drop]')) {
+  const drop = e.target.closest('[data-team-drop]');
+  if (drop) {
     const own = myTemplates().find(t => t.key === document.querySelector('#pmTeams .team-card.on')?.dataset.team);
     if (!own || !await askConfirm(`删掉模板“${own.label}”？`, '已经用它加好的项目不受影响。', { okText: '删掉', danger: true })) return;
-    try {
+    await withBusy(drop, '正在删...', async () => {
       const out = await postJson('/api/config/team-template', { remove: own.key });
       keepTemplates(out.teamTemplates);
       pickTeam(out.teamTemplates[0]?.key ?? 'none');
-    } catch (err) { showBoxError('pmError', err.message); }
+    }, 'pmError');
     return;
   }
   const key = e.target.closest('[data-team]')?.dataset.team;
   if (key) pickTeam(key);
 };
-document.getElementById('pmSaveTeam').onclick = async () => {
+document.getElementById('pmSaveTeam').onclick = async e => {
+  const btn = e.currentTarget;
   const label = await askText({ title: '存成模板', hint: '以后加项目时可以直接选它。给它起个名字：', okText: '存好' });
   if (!label) return;
-  try {
+  await withBusy(btn, '正在存...', async () => {
     const out = await postJson('/api/config/team-template', { label, roles: readRoleRows(), reviewMode: document.getElementById('pmReviewMode').value });
     keepTemplates(out.teamTemplates);
     showToast(`存好了，以后加项目时选“${label}”`);
-  } catch (err) { showBoxError('pmError', err.message); }
+  }, 'pmError');
 };
-document.getElementById('pmCreateRepo').onclick = async e => {
+function createProject(btn, make) {
   showBoxError('pmError', '');
-  const btn = e.target;
-  btn.disabled = true;
-  try {
-    const { repo } = await postJson('/api/github-repos', { name: document.getElementById('pmNewRepoName').value });
-    state.ghRepos = [repo, ...(state.ghRepos ?? [])];
-    document.getElementById('pmRepo').value = repo.nameWithOwner;
+  return withBusy(btn, '正在新建...', async () => {
+    const name = await make(document.getElementById('pmNewRepoName').value.trim());
+    document.getElementById('pmRepo').value = name;
     document.getElementById('pmNewRepo').open = false;
     renderRepoPickerList();
-    showToast(`建好了：${repo.nameWithOwner}`);
-  } catch (err) { showBoxError('pmError', err.message); } finally { btn.disabled = false; }
-};
+    showToast(`建好了：${name}，接着点“保存”`);
+  }, 'pmError');
+}
+document.getElementById('pmCreateHere').onclick = e => createProject(e.target, async name => (await postJson('/api/store/new', { name, folder: document.getElementById('pmNewFolder').value.trim() })).repo);
+document.getElementById('pmCreateRepo').onclick = e => createProject(e.target, async name => {
+  const { repo } = await postJson('/api/github-repos', { name });
+  state.ghRepos = [repo, ...(state.ghRepos ?? [])];
+  return repo.nameWithOwner;
+});
+
+// Where the code and the task list are kept. Every computer is asked, so it comes in a moment later.
+async function showStore(proj) {
+  const wrap = document.getElementById('pmStoreWrap');
+  const box = document.getElementById('pmStore');
+  wrap.style.display = proj && isLocalExecutiveNode() ? 'block' : 'none';
+  if (wrap.style.display === 'none') return;
+  const { repo } = proj;
+  const mine = () => state.editingRepo === repo && document.getElementById('projectModal').open;
+  box.innerHTML = `<div class="hint">${proj.store ? `存在 ${esc(proj.store.name)}` : 'GitHub'}，正在看各台电脑...</div>`;
+  let at;
+  try {
+    const res = await fetch(`/api/projects/store?repo=${encodeURIComponent(repo)}`);
+    at = await res.json();
+    if (!res.ok) throw new Error(at.error);
+  } catch (err) { box.innerHTML = `<div class="hint">没读到：${esc(err.message)}</div>`; return; }
+  if (state.editingRepo !== repo) return;
+  if (at.job && !at.job.done) {
+    box.innerHTML = `<div class="hint">正在搬：${esc(at.job.step)}。可以先关掉这个窗口，搬完会自动接着干活。</div>`;
+    setTimeout(() => { if (mine()) showStore(proj); }, 2000);
+    return;
+  }
+  const kept = at.now === 'computer';
+  const holder = at.computers.find(c => c.here);
+  const others = at.computers.filter(c => c.online && !c.here);
+  const backup = !kept || !at.backup ? '' : at.backup.error ? `备份到 GitHub 没成功：${at.backup.error}`
+    : at.backup.at ? `上次备份到 GitHub：${FleetPlain.shortTime(at.backup.at)}，有改动时每小时备份一次` : '有改动时每小时备份到 GitHub 一次';
+  box.innerHTML = `
+    <div><b>${kept ? `存在 ${esc(holder?.name ?? proj.store?.name ?? '')}` : '存在 GitHub'}</b></div>
+    ${at.job?.error ? `<div class="err-box" style="display:block;">上次没搬成：${esc(at.job.error)}</div>` : ''}
+    ${at.job?.note ? `<div class="hint">${esc(at.job.note)}</div>` : ''}
+    <div class="hint">${kept ? `这台电脑要开着，别的电脑才能领任务、交活。${esc(backup || '还没有备份，这台电脑坏了代码就没了，隔段时间下载一份存到别处。')}` : '搬到自己的电脑后，不再受 GitHub 的额度和网络影响，那台电脑要一直开着。'}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px;">
+      ${others.length ? `<select id="pmStoreTo" aria-label="搬到哪台电脑" style="width:auto;">${others.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select>
+      <button type="button" class="sm" data-store="move">${kept ? '换到这台' : '搬到这台电脑'}</button>` : ''}
+      ${kept && at.backup ? '<button type="button" class="sm" data-store="backup">现在备份</button><button type="button" class="sm" data-store="github">搬回 GitHub</button>' : ''}
+      <button type="button" class="sm" data-store="zip">下载全部文件</button>
+    </div>`;
+  box.onclick = async e => {
+    const btn = e.target.closest('[data-store]');
+    if (!btn) return;
+    const what = btn.dataset.store;
+    if (what === 'zip') { location.href = `/api/projects/download?repo=${encodeURIComponent(repo)}`; showToast('正在打包，好了会自动开始下载'); return; }
+    const to = what === 'move' ? document.getElementById('pmStoreTo').value : what;
+    const name = at.computers.find(c => c.id === to)?.name ?? '';
+    if (what === 'move' && !await askConfirm(`把“${projectDisplayLabel(repo)}”搬到 ${name}？`, `代码、任务表和图片都会复制过去，所有电脑一起换到新地方。以后 ${name} 要一直开着。${kept ? '' : 'GitHub 上的那份留着当备份，不要再往那边改；在云端运行的 AI（包括 Grok Bot）读不到搬走后的项目。'}`, { okText: '开始搬' })) return;
+    if (what === 'github' && !await askConfirm(`把“${projectDisplayLabel(repo)}”搬回 GitHub？`, '最新的内容会先传回 GitHub，再让所有电脑换过去。这台电脑上的那份会留着，不删。', { okText: '搬回去' })) return;
+    await withBusy(btn, what === 'backup' ? '正在备份...' : '正在搬...', async () => {
+      await postJson('/api/projects/store', { repo, to });
+      if (what === 'backup') showToast('备份好了');
+    }, 'pmError');
+    if (mine()) showStore(proj);
+    if (what !== 'backup') refresh();
+  };
+}
 
 // Adds the missing files to a project that is already followed.
-const askReplace = msg => askConfirm('换成新的文件？', `${msg}。旧文件在 GitHub 的历史记录里，随时找得回来。`, { okText: '换成新的' });
+const askReplace = msg => askConfirm('换成新的文件？', `${msg}。旧文件在项目的历史记录里，随时找得回来。`, { okText: '换成新的' });
+const preparing = new Set();
 async function prepareProjectFlow(repo, node, replace = false, mergeBy = '') {
+  if (preparing.has(repo)) return showToast('已经在准备了', 'warn');
   const name = projectDisplayLabel(repo);
   if (!replace && mergeBy && !await askConfirm(`改由这台电脑合并“${name}”？`, '以后做完的活由这台电脑测试并合并，不花 GitHub 的额度，这台电脑要开着。会往项目里提交这个改动。', { okText: '改由这台电脑合并' })) return;
-  if (!replace && !mergeBy && !await askConfirm(`准备好“${name}”？`, `会往 GitHub 上的 ${repo} 提交几个文件：任务表和检查规则。已有的文件不动。做完的活默认由这台电脑测试并合并，不花钱，在项目设置里可以改。`, { okText: '准备好' })) return;
+  if (!replace && !mergeBy && !await askConfirm(`准备好“${name}”？`, `会往 ${repo} 提交几个文件：任务表和检查规则。已有的文件不动。做完的活默认由这台电脑测试并合并，不花钱，在项目设置里可以改。`, { okText: '准备好' })) return;
   showToast('正在准备，约半分钟...');
+  preparing.add(repo);
   try {
     const there = nodeProject(node, repo);
     const out = await postJson('/api/config/project/prepare', { repo, branch: there?.branch, ...(mergeBy ? { mergeBy } : {}), ...(replace ? { replace } : {}) });
@@ -682,8 +751,11 @@ async function prepareProjectFlow(repo, node, replace = false, mergeBy = '') {
     showToast(mergeBy ? (out.kept ? '这个项目有自己的合并方式，没有改' : '改好了，以后由这台电脑合并') : out.files.length ? `准备好了，加了 ${out.files.length} 个文件` : '本来就是准备好的');
     refresh();
   } catch (err) {
+    preparing.delete(repo);
     if (err.code === 'files_differ' && !replace && await askReplace(err.message)) return prepareProjectFlow(repo, node, true, mergeBy);
     showToast(err.message, 'bad');
+  } finally {
+    preparing.delete(repo);
   }
 }
 document.getElementById('projectModal').addEventListener('click', e => {
@@ -722,6 +794,18 @@ function readRoleRows() {
   });
 }
 
+// Unfinished tasks that name a role which this save would take away, and that no other computer has.
+function orphanedBy(repo, roles) {
+  const before = nodeProject(state.projectTargetNode, repo)?.roles ?? [];
+  if (!before.length) return { tasks: [], gone: [] };
+  const elsewhere = hasPeers() ? (state.fleet?.nodes ?? []).filter(n => (state.projectTargetNode === 'local' ? !n.isLocal : n.id !== state.projectTargetNode))
+    .flatMap(n => (n.projects ?? []).find(p => p.repo === repo)?.roles ?? []) : [];
+  const kept = [...roles, ...elsewhere];
+  const tasks = state.tasks.filter(t => t.repo === repo && !['done', 'cancelled'].includes(t.status) && t.assignee &&
+    FleetPlain.hasRole(t.assignee, before) && !FleetPlain.hasRole(t.assignee, kept));
+  return { tasks, gone: before.filter(r => !roles.some(x => x.id === r.id)).map(r => r.id) };
+}
+
 document.getElementById('pmSave').onclick = () => saveProject();
 async function saveProject(replace = false) {
   showBoxError('pmError', '');
@@ -733,6 +817,20 @@ async function saveProject(replace = false) {
   const prepare = !state.editingRepo && document.getElementById('pmPrepare').checked;
   const mergePick = document.getElementById('pmMergeWrap').style.display === 'none' ? '' : document.getElementById('pmMergeBy').value;
   const mergeBy = mergePick !== state.mergeWas ? mergePick : '';
+  const orphans = state.editingRepo && !replace ? orphanedBy(repo, roles) : { tasks: [] };
+  if (orphans.tasks.length) {
+    const list = orphans.tasks.map(t => `#${t.id}`).join('、');
+    const anyway = await openAsk({
+      title: `还有 ${orphans.tasks.length} 个任务派给它`,
+      html: `<p>${esc(`${list} 点名要这次删掉或改名的岗位做，照样删的话就没人接了。`)}</p>`,
+      okText: '照样删', cancelText: '先换人', danger: true,
+    });
+    if (!anyway) {
+      document.getElementById('projectModal').close();
+      openTask(repo, orphans.tasks[0].id, { not: orphans.gone.find(id => FleetPlain.hasRole(orphans.tasks[0].assignee, [{ id }])) });
+      return;
+    }
+  }
   const btn = document.getElementById('pmSave');
   btn.disabled = true;
   btn.textContent = prepare ? '正在准备项目，约半分钟...' : '保存中...';

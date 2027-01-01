@@ -1,3 +1,4 @@
+import { resolveRolePolicy } from '../../templates/merge-gate.mjs';
 import { clipNote } from './ai-review.mjs';
 import { latestReply, MAX_QUESTIONS, QUESTION_FILE, questionsAsked } from './questions.mjs';
 import { normalizeResourceMap } from './scheduler.mjs';
@@ -155,6 +156,22 @@ export function withSessionTitle(title, prompt) {
   return `${title.padEnd(48)}\n\n${prompt}`;
 }
 
+const listed = list => `${list.slice(0, 12).join('、')}${list.length > 12 ? ` 等 ${list.length} 条` : ''}`;
+
+// What the merge will refuse, said before the work starts. `policy` is the one on the target branch.
+export function describeLimits(policy, roleId) {
+  const own = resolveRolePolicy(policy?.roles, roleId) ?? {};
+  const lines = [
+    own.allowedPaths?.length ? `只能改这些路径：${listed(own.allowedPaths)}` : '',
+    policy?.protectedPaths?.length ? `不能碰：${listed(policy.protectedPaths)}` : '',
+    own.addOnly ? '只能新增文件，不能改或删已有的。' : '',
+    own.allowedExtensions?.length ? `只能交这些类型的文件：${listed(own.allowedExtensions)}${own.allowedExactNames?.length ? `（另外可以有 ${listed(own.allowedExactNames)}）` : ''}` : '',
+    own.forbiddenExtensions?.length ? `不能交这些类型的文件：${listed(own.forbiddenExtensions)}` : '',
+  ].filter(Boolean);
+  if (!lines.length) return '';
+  return ['## 这个岗位能改什么（合并时系统按这个检查，不合的整份不合并）', ...lines, '交回前自己核对一遍改过的文件。非改范围外的不可，用提问的办法问负责人，不要硬改。'].join('\n');
+}
+
 export function buildRolePrompt({
   role,
   project,
@@ -167,6 +184,7 @@ export function buildRolePrompt({
   unattended = true,
   resumed = {},
   setupFailed = '',
+  limits = '',
   memory = '',
   skills = '',
 } = {}) {
@@ -184,10 +202,15 @@ export function buildRolePrompt({
     `Repository: ${project.repo}`,
     `Task #${task.id}: ${task.title}`,
     taskNote ? `Task note: ${taskNote}` : '',
-    reply ? `## ${reply.kind === '回答' ? '你上次的提问有回答了，照这个接着做' : '上次做的被打回，要改的是'}\n${reply.text.slice(0, 900)}` : '',
+    reply ? `## ${reply.kind === '回答' ? '你上次的提问有回答了，照这个接着做' : reply.kind === '自动续做' ? '上次的成果没能合并，这次要改的是' : '上次做的被打回，要改的是'}\n${reply.text.slice(0, 900)}` : '',
     resumed.session ? '这是接着你上次的会话。任务表可能更新过，以这里写的为准，已经弄清楚的不用重头再查。' : '',
     setupFailed ? `开工前的准备命令没跑成，需要的话先把它弄好。命令和输出末尾：${setupFailed}` : '',
-    resumed.files ? '你上次没合并的改动已经放回当前文件夹，接着改就行。' : resumed.session ? '当前文件夹是项目的最新版本；你上次的改动如果没在里面，就是没合并，要重新加上。' : '',
+    resumed.conflicts?.length || resumed.kept?.length ? [
+      `## 上次的改动和刚合并的改动冲突了，先合好再继续`,
+      resumed.conflicts?.length ? `这些文件里留着冲突标记（<<<<<<<、=======、>>>>>>>），两边的改动都要保留，合好后把标记删干净，有标记交不上去：${resumed.conflicts.join('、')}` : '',
+      resumed.kept?.length ? `这些文件没法合（图片等），现在留的是项目里的最新版本，需要的话从上次的版本取：${resumed.kept.join('、')}` : '',
+      resumed.sha ? `上次的成果在提交 ${resumed.sha}，看原样用 git show ${resumed.sha}:文件路径。` : '',
+    ].filter(Boolean).join('\n') : resumed.files ? '你上次没合并的改动已经放回当前文件夹，接着改就行。' : resumed.session ? '当前文件夹是项目的最新版本；你上次的改动如果没在里面，就是没合并，要重新加上。' : '',
     interveneText ? `## User / External AI Intervention Instruction (HIGHEST PRIORITY):\n${interveneText}` : '',
     `你是 ${roleId}（${modelLabel}），运行在 ${pc}。开始前先核对当前目录仓库为 ${project.repo}，并在第一行报身份：「我是 ${roleId}（模型名）｜仓库 ${project.repo}｜负责：${doesText || '按任务完成'}｜不做：${doesNotText || '不越界修改'}」。`,
     doesText ? `负责：${doesText}` : '',
@@ -196,6 +219,7 @@ export function buildRolePrompt({
     '办法自己定（有更好方案可采用并在摘要说明原因），但任务结果、红线、测试条件和验收标准不能改。',
     guideFiles.length ? `First read repository guidelines in: ${guideFiles.join(', ')}.` : '',
     memory,
+    limits,
     specPath ? `Read specification in ${specPath} (if present) and complete the task strictly inside the current directory.` : '',
     skills,
     '## 红线',

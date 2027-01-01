@@ -305,3 +305,25 @@ test('callPeerTransport never misclassifies mid-body timeout or truncated relay 
     globalThis.fetch = origFetch;
   }
 });
+
+test('reading files that mention errors is not a loop; the same failed step again and again is', () => {
+  const event = (id, text, isError = false) => JSON.stringify({ type: 'user', session_id: '38462972636194306', message: { id: `65323835252184322:tool_result:${id}`, role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: isError, content: [{ text }] }] } });
+  const id = n => `${n}2f56c56-6865-4b46-ae22-19009af4e6af`;
+  const reading = createLoopDetector({ errorDebounceMs: 0 }, { now: 0 });
+  for (let i = 1; i < 9; i++) reading.onChunk(`${event(id(i), `${i} throw new Error("图片解析失败"); // file ${i}`)}\n`, i * 5000);
+  assert.equal(reading.check({ now: 50_000 }), null);
+
+  const stuck = createLoopDetector({ errorDebounceMs: 0 }, { now: 0 });
+  for (let i = 1; i < 5; i++) {
+    const line = `${event(id(i), 'building\nError: cannot find module x', true)}\n`;
+    stuck.onChunk(line.slice(0, 90), i * 5000); // arrives in pieces
+    stuck.onChunk(line.slice(90), i * 5000 + 1);
+  }
+  const hit = stuck.check({ now: 50_000 });
+  assert.equal(hit?.code, 'repeated_error');
+  assert.match(hit.action, /cannot find module x/);
+
+  const codex = createLoopDetector({ errorDebounceMs: 0 }, { now: 0 });
+  for (let i = 1; i < 5; i++) codex.onChunk(`${JSON.stringify({ type: 'item.completed', item: { id: `item_${i}`, type: 'command_execution', aggregated_output: 'npm ERR! missing script', exit_code: 1 } })}\n`, i * 5000);
+  assert.equal(codex.check({ now: 50_000 })?.code, 'repeated_error');
+});

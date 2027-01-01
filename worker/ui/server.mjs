@@ -11,6 +11,7 @@ import { normalizeRepoSlug, resolveEffectiveNodeRole } from '../lib/config-store
 import { githubDetourEnv, releaseClaim } from '../lib/git-engine.mjs';
 import { getGithubStatus, createGithubRepo, listGithubRepos, loginWithToken, logoutGithub, resolveActiveGithubToken, startGhDeviceLogin } from '../lib/github-auth.mjs';
 import { expectedWorkspaceNames, runMaintenance } from '../lib/maintenance.mjs';
+import { scrubKeys } from '../lib/feedback.mjs';
 import { scanProtectedQuotaWaits } from '../lib/quota-dispatch.mjs';
 import { getAutoStartStatus, installAutoStart, uninstallAutoStart } from '../lib/platform.mjs';
 import { listRolePresets } from '../lib/roles.mjs';
@@ -26,8 +27,9 @@ import { handleSigninRoutes, signinInstalled } from '../lib/signin.mjs';
 import { handleGithubRoutes } from './github-routes.mjs';
 import { handleToolRoutes } from './tools-routes.mjs';
 import { handleTaskRoutes } from './tasks-routes.mjs';
-import { handlePeerRoutes, nudgePeers } from './peers-routes.mjs';
+import { handlePeerRoutes, nudgePeers, rereadOnTaskChange } from './peers-routes.mjs';
 import { handleProjectRoutes } from './projects-routes.mjs';
+import { handleStoreRoutes } from './store-routes.mjs';
 import { handleAccountRoutes } from './accounts-routes.mjs';
 import { handleAdviceRoutes, startAdviceLoop } from './advice-routes.mjs';
 import { handleGoalRoutes } from './goal-routes.mjs';
@@ -106,6 +108,25 @@ function readJsonBody(req) {
   });
 }
 
+export function summarizeAuditEntries(entries = []) {
+  const counts = {};
+  const summarized = [];
+  for (const e of entries) {
+    if (!e || typeof e !== 'object') continue;
+    const event = String(e.event ?? 'unknown');
+    counts[event] = (counts[event] || 0) + 1;
+    const row = { ts: e.ts ?? '', event };
+    for (const k of ['repo', 'task', 'role', 'cli', 'result', 'verdict', 'outcome']) {
+      if (e[k] !== undefined && e[k] !== null && e[k] !== '') row[k] = e[k];
+    }
+    if (e.error !== undefined && e.error !== null && String(e.error).trim() !== '') {
+      row.error = scrubKeys(String(e.error)).slice(0, 200);
+    }
+    summarized.push(row);
+  }
+  return { count: summarized.length, counts, entries: summarized };
+}
+
 export function createUiServer({
   runner,
   port = 4310,
@@ -125,7 +146,7 @@ export function createUiServer({
   const working = new Set();
   const inFlight = new Set();
   let stopAdvice;
-  if (runner) runner.nudgePeersFn = repo => nudgePeers(runner, repo, { direct: true }).catch(() => {});
+  if (runner) runner.nudgePeersFn = (repo, { direct = true } = {}) => nudgePeers(runner, repo, { direct }).catch(() => {});
   // Files can be newer than the running program: an update whose restart never arrived.
   if (runner && repoRoot) {
     const started = getRepoVersion(repoRoot).sha;
@@ -167,6 +188,7 @@ export function createUiServer({
     runner.onEvent = evt => {
       orig?.(evt);
       broadcast(evt);
+      if (evt.type === 'tasks' && sseClients.size) rereadOnTaskChange(runner, broadcast);
     };
   }
 
@@ -240,6 +262,9 @@ export function createUiServer({
       // Other sites must not put the console in a frame and have the person click through it.
       res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
       res.setHeader('X-Content-Type-Options', 'nosniff');
+
+      // Git asking for a project that is kept on one of the person's computers. It has a key of its own.
+      if (route.startsWith('/git/') && runner?.codeStore) return await runner.codeStore.handle(req, res, url);
 
       // Non-loopback requests must present Bearer accessToken (except minimal /healthz).
       if (!loopback) {
@@ -328,6 +353,8 @@ export function createUiServer({
         return sendJson(res, 200, { ok: true, pc: runner?.config?.pc ?? 'local', startedAt: serverStartedAt });
       }
 
+      if (await handleStoreRoutes(req, res, url, route, { loopback, runner, port: server.address()?.port ?? port, sendJson, readJsonBody })) return;
+
       if (await handleProjectRoutes(req, res, url, route, { loopback, runner, port: server.address()?.port ?? port, sendJson, readJsonBody, verifyRepoFn })) return;
 
       if (await handleFeedbackRoutes(req, res, url, route, {
@@ -404,7 +431,7 @@ export function createUiServer({
         try {
           const known = (runner.config?.projects ?? []).some(p => p.repo === String(body?.repo ?? '').trim());
           const prepared = body?.prepare === true && runner.prepareProject ? await runner.prepareProject(body) : null;
-          if (!known && !prepared && verifyRepoFn) {
+          if (!known && !prepared && verifyRepoFn && !runner.codeUrl?.(String(body?.repo ?? '').trim())) {
             const reason = await verifyRepoFn({ repo: normalizeRepoSlug(body?.repo), branch: String(body?.branch ?? '').trim() || 'dev' });
             if (reason) return sendJson(res, 400, { error: reason });
           }
@@ -744,6 +771,18 @@ export function createUiServer({
         return sendJson(res, 200, { ok: true });
       }
 
+      // Closes the programs that keep a task from starting here. Only the repo and task are taken from the page.
+      if (route === '/api/control/close-holders' && req.method === 'POST') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        if (!body?.repo || !body?.task) return sendJson(res, 400, { error: '请提供 repo 和 task' });
+        if (!runner?.closeHolders) return sendJson(res, 400, { error: '当前模式不支持' });
+        try {
+          return sendJson(res, 200, { ok: true, ...await runner.closeHolders({ repo: String(body.repo), task: Number(body.task), source: String(req.headers['x-af-source'] || 'ui') }) });
+        } catch (err) {
+          return sendJson(res, err?.statusCode || 500, { error: err?.message ?? '没关成' });
+        }
+      }
+
       if (route === '/api/control/intervene' && req.method === 'POST') {
         if (isWorkerNode && loopback) {
           return sendJson(res, 403, { error: '这台是干活的电脑，请到主电脑上操作' });
@@ -821,6 +860,21 @@ export function createUiServer({
         }
       }
 
+      if (route === '/api/audit/summary' && req.method === 'GET') {
+        const limitRaw = Math.floor(Number(url.searchParams.get('limit') ?? 50));
+        const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(150, limitRaw) : 50;
+        const auditPath = path.join(dataDir, 'audit.log');
+        if (!fs.existsSync(auditPath)) {
+          return sendJson(res, 200, { ok: true, count: 0, counts: {}, entries: [] });
+        }
+        const raw = fs.readFileSync(auditPath, 'utf8');
+        const lines = raw.trim().split(/\r?\n/).filter(Boolean).slice(-limit).reverse();
+        const parsed = lines.map(line => {
+          try { return JSON.parse(line); } catch { return null; }
+        }).filter(Boolean);
+        return sendJson(res, 200, { ok: true, ...summarizeAuditEntries(parsed) });
+      }
+
       if (route === '/api/audit' && req.method === 'GET') {
         if (!loopback) {
           return sendJson(res, 403, { error: '仅允许在本机浏览器查看审计日志' });
@@ -845,14 +899,18 @@ export function createUiServer({
     }
   });
 
+  server.requestTimeout = 30 * 60_000; // a big picture may take its time
+
   if (runner) {
     runner.onTunnelRpc = async ({ box, sendReply }) => {
       const accessToken = runner?.config?.ui?.accessToken ?? '';
-      if (!accessToken) return;
-      let decoded;
-      try {
-        decoded = decryptTunnelPayload(box, accessToken);
-      } catch {
+      const open = key => { try { return key ? decryptTunnelPayload(box, key) : null; } catch { return null; } };
+      const decoded = open(accessToken);
+      if (!decoded) {
+        // The key of the projects kept here opens Git and nothing else.
+        const storeKey = runner.codeStore?.mine?.key;
+        const git = open(storeKey);
+        if (git?.git) await sendReply(encryptTunnelPayload(await runner.codeStore.tunnel(git).catch(err => ({ error: err?.message ?? '没有成功' })), storeKey));
         return; // Wrong key or tampered ciphertext; caller times out/fails auth safely.
       }
       const compress = Boolean(decoded?.acceptGzip);
@@ -907,6 +965,7 @@ export function createUiServer({
         server.once('error', onErr);
         server.listen(p, h, () => {
           server.removeListener('error', onErr);
+          runner?.codeStore?.setPort(server.address().port);
           resolve(server.address());
         });
       });

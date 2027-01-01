@@ -459,6 +459,7 @@ export function wrapSandbox(cmd, args, {
   extraShareDirs = [],
   disabledClis = [],
   hideDirs = [],
+  readOnlyDirs = [],
   gpu = false,
   gpuDevices = listGpuDevices(),
   homeDir = os.homedir(),
@@ -474,6 +475,7 @@ export function wrapSandbox(cmd, args, {
   if (resolved.backend === 'container') {
     const containerArgs = ['run', '--rm', '--workdir', workdir, '-v', `${workdir}:${workdir}`];
     for (const dir of cachePaths) containerArgs.push('-v', `${dir}:${dir}`);
+    for (const dir of readOnlyDirs) containerArgs.push('-v', `${dir}:${dir}:ro`);
     if (containerConfig?.network === 'none') containerArgs.push('--network', 'none');
     containerArgs.push(resolved.image, cmd, ...args);
     return { cmd: resolved.bin, args: containerArgs, sandboxed: true, sandboxKind: 'container', backend: 'container' };
@@ -606,6 +608,8 @@ export function wrapSandbox(cmd, args, {
   for (const dir of cachePaths) {
     wrapArgs.push('--bind', dir, dir);
   }
+  // After the folders hidden above, so these can be read wherever they are.
+  for (const dir of readOnlyDirs) if (fs.existsSync(dir)) wrapArgs.push('--ro-bind', dir, dir);
   wrapArgs.push('--bind', workdir, workdir, '--chdir', workdir, '--die-with-parent');
   wrapArgs.push('--', cmd, ...args);
   return { cmd: bwrap, args: wrapArgs, sandboxed: true, sandboxKind: 'bwrap', backend: 'bwrap' };
@@ -770,9 +774,68 @@ export function detectUnity() {
   return findBinary(['unity-editor', 'Unity']);
 }
 
+export const WIN_TASK_NAME = 'SoloyardWorker';
+
 function windowsStartupVbsPath() {
   const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
   return path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'AgentFleetWorker.vbs');
+}
+
+function psSingleQuote(s) {
+  return `'${String(s ?? '').replaceAll("'", "''")}'`;
+}
+
+// Registers an interactive desktop-logon Scheduled Task launching node.exe directly,
+// avoiding antivirus removal of .vbs files and keeping Windows Credential Manager accessible.
+export function buildWindowsScheduledTaskPs(nodeBin, entryScript, configPath, { taskName = WIN_TASK_NAME, startNow = false } = {}) {
+  const args = `"${entryScript}" up --config "${configPath}"`;
+  const lines = [
+    "$ErrorActionPreference = 'Stop'",
+    `$id = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name`,
+    `$action = New-ScheduledTaskAction -Execute ${psSingleQuote(nodeBin)} -Argument ${psSingleQuote(args)}`,
+    `$trigger = New-ScheduledTaskTrigger -AtLogOn -User $id`,
+    `$principal = New-ScheduledTaskPrincipal -UserId $id -LogonType Interactive`,
+    `$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Days 0)`,
+    `Register-ScheduledTask -TaskName ${psSingleQuote(taskName)} -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null`,
+  ];
+  if (startNow) lines.push(`Start-ScheduledTask -TaskName ${psSingleQuote(taskName)}`);
+  return lines.join('\r\n');
+}
+
+function hasWindowsScheduledTask(taskName = WIN_TASK_NAME) {
+  if (!IS_WIN) return false;
+  try {
+    execFileSync('schtasks', ['/Query', '/TN', taskName], { stdio: 'ignore', timeout: 4000, windowsHide: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function chooseBestWindowsDataDir(drives = [], { homeDrive = 'C', minSystemGb = 20, minAltGb = 30, folderName = 'soloyard-data' } = {}) {
+  const homeKey = String(homeDrive || 'C').replace(/:.*$/, '').toUpperCase();
+  const list = (Array.isArray(drives) ? drives : [])
+    .map(d => ({ name: String(d?.name ?? '').replace(/:.*$/, '').toUpperCase(), freeGb: Number(d?.freeGb) }))
+    .filter(d => /^[A-Z]$/.test(d.name) && Number.isFinite(d.freeGb) && d.freeGb >= 0);
+  const sys = list.find(d => d.name === homeKey);
+  if (!sys || sys.freeGb >= minSystemGb) return '';
+  const alt = list.filter(d => d.name !== homeKey && d.freeGb >= minAltGb && d.freeGb >= sys.freeGb * 2)
+    .sort((a, b) => b.freeGb - a.freeGb)[0];
+  return alt ? `${alt.name}:\\${folderName}` : '';
+}
+
+export function detectWindowsBestDataDir() {
+  if (!IS_WIN || typeof fs.statfsSync !== 'function') return '';
+  const homeDrive = (process.env.SystemDrive || process.env.USERPROFILE || 'C:').slice(0, 1).toUpperCase();
+  const drives = [];
+  for (const letter of ['C', 'D', 'E', 'F']) {
+    try {
+      const st = fs.statfsSync(`${letter}:\\`);
+      const freeGb = Number(((st.bavail * st.bsize) / (1024 ** 3)).toFixed(2));
+      drives.push({ name: letter, freeGb });
+    } catch { /* drive absent or unready */ }
+  }
+  return chooseBestWindowsDataDir(drives, { homeDrive });
 }
 
 export function buildAutoStartSpec(entryScript, configPath) {
@@ -784,6 +847,7 @@ export function buildAutoStartSpec(entryScript, configPath) {
     return {
       platform: 'win32',
       kind: 'startup-folder',
+      taskName: WIN_TASK_NAME,
       description: 'Windows Startup folder (hidden VBScript, zero Admin required)',
       filePath: vbsPath,
       content,
@@ -857,11 +921,13 @@ export function serviceRuns(configPath, file = path.join(os.homedir(), '.config'
 
 export function getAutoStartStatus() {
   if (IS_WIN) {
+    const hasTask = hasWindowsScheduledTask();
+    const hasVbs = fs.existsSync(windowsStartupVbsPath());
     return {
       supported: true,
       platform: 'win32',
-      kind: 'startup-folder',
-      enabled: fs.existsSync(windowsStartupVbsPath()),
+      kind: hasTask ? 'scheduled-task' : 'startup-folder',
+      enabled: hasTask || hasVbs,
       active: null,
       runningUnderService: false,
     };
@@ -937,6 +1003,35 @@ export function writeAutoStartFile(spec) {
 
 export function installAutoStart(entryScript, configPath, { startNow = true } = {}) {
   const spec = buildAutoStartSpec(entryScript, configPath);
+  if (IS_WIN) {
+    try {
+      const ps = buildWindowsScheduledTaskPs(process.execPath, entryScript, configPath, { startNow });
+      const encoded = Buffer.from(ps, 'utf16le').toString('base64');
+      execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {
+        stdio: 'pipe',
+        timeout: 15_000,
+        windowsHide: true,
+      });
+      // Remove legacy Startup .vbs / task so it does not double-start on logon.
+      const vbsPath = windowsStartupVbsPath();
+      try { if (fs.existsSync(vbsPath)) fs.rmSync(vbsPath, { force: true }); } catch { /* ignore */ }
+      try { execFileSync('schtasks', ['/Delete', '/F', '/TN', 'AgentFleetWorker'], { stdio: 'ignore', timeout: 5000, windowsHide: true }); } catch { /* ignore */ }
+      return {
+        ok: true,
+        enabled: true,
+        started: Boolean(startNow),
+        spec: {
+          ...spec,
+          kind: 'scheduled-task',
+          description: 'Windows Scheduled Task (interactive desktop logon, zero Admin required)',
+          command: `schtasks /Run /TN ${WIN_TASK_NAME}`,
+        },
+        status: getAutoStartStatus(),
+      };
+    } catch {
+      // Fall back to Startup folder VBScript when Scheduled Task registration is blocked.
+    }
+  }
   writeAutoStartFile(spec);
   try {
     if (IS_WIN) {
@@ -982,6 +1077,7 @@ export function uninstallAutoStart(configPath = null) {
     if (IS_WIN) {
       const vbsPath = windowsStartupVbsPath();
       if (fs.existsSync(vbsPath)) fs.rmSync(vbsPath, { force: true });
+      try { execFileSync('schtasks', ['/Delete', '/F', '/TN', WIN_TASK_NAME], { stdio: 'ignore', timeout: 5000, windowsHide: true }); } catch { /* ignore */ }
       try { execFileSync('schtasks', ['/Delete', '/F', '/TN', 'AgentFleetWorker'], { stdio: 'ignore', timeout: 5000, windowsHide: true }); } catch { /* ignore */ }
       if (configPath) {
         const oldVbs = path.join(path.dirname(configPath), 'start-hidden.vbs');
@@ -1018,6 +1114,15 @@ export function scheduleServiceRestart(entryScript, configPath) {
     return { mode: 'service-handover' };
   }
   if (IS_WIN) {
+    if (hasWindowsScheduledTask()) {
+      const child = spawn('schtasks.exe', ['/Run', '/TN', WIN_TASK_NAME], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+      return { mode: 'service-handover' };
+    }
     // Start the program directly. Going through `cmd /c "... \"path\""` broke the quotes, and
     // wscript.exe reports the broken path as "not enough memory".
     const vbs = windowsStartupVbsPath();

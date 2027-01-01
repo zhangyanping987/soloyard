@@ -100,7 +100,7 @@ test('a session is only reused by the same role, tool and account', () => {
     assert.equal(find({ role: 'dev-2' }), null);
     assert.equal(find({ cli: 'b' }).sessionId, null);
     assert.equal(find({ now: Date.now() + 8 * 86400_000 }), null);
-    assert.equal(restoreWork(d, { sha: null }, 'x'), false);
+    assert.equal(restoreWork(d, { sha: null }, 'x').restored, false);
   } finally { drop(d); }
 });
 

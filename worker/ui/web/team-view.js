@@ -3,13 +3,13 @@
 // Who tests and merges finished work. `now` is what the project has today: { by, computer }, or null for a new one.
 window.FleetMerge = (() => {
   const HINTS = {
-    computer: '免费，不用绑卡。这台电脑要开着：关了的话，做完的活先在 GitHub 上等着，开机后自动接着合并。',
+    computer: '免费，不用绑卡。这台电脑要开着：关了的话，做完的活先等着，开机后自动接着合并。',
     github: '电脑关了也能合并。公开的项目不花钱；私有项目每个月有免费额度，用完后先由这台电脑接着合并。',
   };
-  const fill = (select, hint, now = null, pc = '') => {
+  const fill = (select, hint, now = null, pc = '', onGithub = true) => {
     const other = now?.by === 'computer' && now.computer !== pc ? now.computer : '';
     select.innerHTML = '';
-    for (const [value, text] of [...(other ? [['', `现在由 ${other} 合并，不改`]] : []), ['computer', '这台电脑（免费，推荐）'], ['github', 'GitHub（会用掉免费额度）']]) {
+    for (const [value, text] of [...(other ? [['', `现在由 ${other} 合并，不改`]] : []), ['computer', '这台电脑（免费，推荐）'], ...(onGithub ? [['github', 'GitHub（会用掉免费额度）']] : [])]) {
       select.append(new Option(text, value));
     }
     select.value = other ? '' : now?.by ?? 'computer';
