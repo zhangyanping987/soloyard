@@ -270,6 +270,7 @@ export async function runDoctor(config = {}, { smoke = false, baseDir = process.
           extraShareDirs: [...(config.sandboxExtraShareDirs ?? []), ...(adapter.shareDirs ?? [])],
           disabledClis: config.disabledClis ?? [],
           hideDirs: config.sandboxHideDirs ?? [],
+          activeCli: adapter.name,
         });
         const proto = built.protocol ?? adapter.protocol ?? 'cli';
         const res = proto === 'acp'
@@ -453,6 +454,7 @@ export async function launchCli(adapter, bin, {
     extraShareDirs: [...(config.sandboxExtraShareDirs ?? []), ...(adapter.shareDirs ?? [])],
     disabledClis: config.disabledClis ?? [],
     hideDirs: config.sandboxHideDirs ?? [],
+    activeCli: adapter.name,
   };
   const wrapped = wrapSandbox(built.cmd, built.args, sandboxOpts);
   const env = sanitizeEnv(process.env, { cliHome, extra: loadCliEnv(dataDir, adapter.name, accountId) });

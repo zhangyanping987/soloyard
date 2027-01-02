@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import aider from './aider.mjs';
 import agy from './agy.mjs';
+import claude from './claude.mjs';
 import codex from './codex.mjs';
 import copilot from './copilot.mjs';
 import doubao from './doubao.mjs';
@@ -34,7 +35,7 @@ function currentArgs(spec) {
   } catch { return null; }
 }
 
-const BUILTINS = [codex, gemini, copilot, opencode, aider, doubao, agy];
+const BUILTINS = [codex, claude, gemini, copilot, opencode, aider, doubao, agy];
 
 export async function loadAdapters({ customAdaptersDir = null, baseDir = process.cwd() } = {}) {
   const map = new Map();

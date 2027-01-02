@@ -1278,6 +1278,9 @@ document.getElementById('btnResync').onclick = async () => {
   btn.disabled = true;
   btn.textContent = '刷新中...';
   setSwitchProgress('start');
+  if (typeof maybeRefreshStaleQuotas === 'function') {
+    maybeRefreshStaleQuotas(state.activeNode === 'ALL' ? null : [state.activeNode], { force: true });
+  }
   try {
     if (state.activeNode === 'ALL') {
       await refresh({ fresh: true });

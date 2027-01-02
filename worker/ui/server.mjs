@@ -33,7 +33,7 @@ import { handleStoreRoutes } from './store-routes.mjs';
 import { handleAccountRoutes } from './accounts-routes.mjs';
 import { handleAdviceRoutes, startAdviceLoop } from './advice-routes.mjs';
 import { handleGoalRoutes } from './goal-routes.mjs';
-import { handleInsightRoutes } from './insight-routes.mjs';
+import { handleInsightRoutes, invalidateStatsCache } from './insight-routes.mjs';
 import { handleFeedbackRoutes } from './feedback-routes.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -187,6 +187,9 @@ export function createUiServer({
     const orig = runner.onEvent;
     runner.onEvent = evt => {
       orig?.(evt);
+      if (evt.type === 'tasks' || evt.type === 'run_end' || evt.type === 'accounts_updated') {
+        invalidateStatsCache(runner);
+      }
       broadcast(evt);
       if (evt.type === 'tasks' && sseClients.size) rereadOnTaskChange(runner, broadcast);
     };

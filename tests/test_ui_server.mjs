@@ -1249,7 +1249,9 @@ test('local login reuse helpers and resolveEffectiveNodeRole work without leakin
     fs.writeFileSync(path.join(tmpHome, '.codex', 'auth.json'), '{"token":"secret-codex"}');
 
     const claudeAuth = detectLocalCliAuth('claude', { homeDir: tmpHome, env: {} });
-    assert.equal(claudeAuth.detected, false);
+    assert.equal(claudeAuth.detected, true);
+    assert.equal(claudeAuth.source, 'local-session');
+    assert.doesNotMatch(JSON.stringify(claudeAuth), /do-not-expose/);
 
     const codexAuth = detectLocalCliAuth('codex', { homeDir: tmpHome, env: {} });
     assert.equal(codexAuth.detected, true);

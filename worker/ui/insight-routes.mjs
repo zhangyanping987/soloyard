@@ -18,6 +18,10 @@ const gathered = new WeakMap();
 const gatherInFlight = new WeakMap();
 const memoryCache = new WeakMap();
 const memoryInFlight = new WeakMap();
+
+export function invalidateStatsCache(runner) {
+  if (runner) gathered.delete(runner);
+}
 const memoryWriteQueues = new WeakMap();
 const MEMORY_FLUSH_DEBOUNCE_MS = 400;
 

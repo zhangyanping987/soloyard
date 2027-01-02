@@ -19,6 +19,9 @@ import { buildAutoStartSpec, buildWindowsScheduledTaskPs, chooseBestWindowsDataD
 import { getRepoVersion, readPackageVersion } from '../worker/lib/upgrade.mjs';
 import { dispatchPlanTask, dispatchPlanTasksBatch, editPlanTask } from '../worker/lib/tasks-cli.mjs';
 import { applyProjectUpsert } from '../worker/lib/config-store.mjs';
+import { parseClaudeUsage, probeQuota } from '../worker/lib/quota.mjs';
+import { loadAdapters } from '../worker/adapters/index.mjs';
+import { hasBwrap, wrapSandbox } from '../worker/lib/platform.mjs';
 import { FleetRunner } from '../worker/runner.mjs';
 import { createUiServer, summarizeAuditEntries } from '../worker/ui/server.mjs';
 
@@ -550,5 +553,93 @@ test('POST /api/peers/sync-projects skips unchanged projects and syncs changed o
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('parseClaudeUsage and probeQuota(claude) parse OAuth usage windows and handle 401 cleanly', async () => {
+  const parsed = parseClaudeUsage({
+    five_hour: { utilization: 33, resets_at: '2027-01-02T07:00:00Z' },
+    seven_day: { utilization: 13, resets_at: '2027-01-08T00:00:00Z' },
+    seven_day_sonnet: { utilization: 5, resets_at: '2027-01-08T00:00:00Z' },
+    seven_day_opus: { utilization: 20, resets_at: '2027-01-08T00:00:00Z' },
+    extra_usage: { is_enabled: true, utilization: 25, monthly_limit: 100, used_credits: 25 },
+  }, { plan: 'pro' });
+  assert.equal(parsed.plan, 'pro');
+  assert.equal(parsed.windows.length, 5);
+  assert.equal(parsed.windows[0].remainingPct, 67);
+  assert.equal(parsed.windows[1].remainingPct, 87);
+  assert.equal(parsed.windows[2].group, 'Sonnet');
+  assert.equal(parsed.windows[3].group, 'Opus');
+  assert.equal(parsed.windows[4].label, '额外额度');
+  assert.equal(parsed.windows[4].remaining, 75);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-claude-quota-'));
+  try {
+    fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, '.claude', '.credentials.json'), JSON.stringify({
+      claudeAiOauth: { accessToken: 'sk-ant-oat01-mock', subscriptionType: 'max' },
+    }));
+    let seenUrl = '';
+    let seenHeaders = null;
+    const okOut = await probeQuota('claude', {
+      bin: '/bin/true',
+      sandboxOpts: { cliHome: tmp },
+      fetchFn: async (u, opts) => {
+        seenUrl = u;
+        seenHeaders = opts.headers;
+        return { ok: true, json: async () => ({ five_hour: { utilization: 10, resets_at: '2027-01-02T09:00:00Z' } }) };
+      },
+    });
+    assert.equal(seenUrl, 'https://api.anthropic.com/api/oauth/usage');
+    assert.equal(seenHeaders.Authorization, 'Bearer sk-ant-oat01-mock');
+    assert.equal(seenHeaders['anthropic-beta'], 'oauth-2025-04-20');
+    assert.match(seenHeaders['User-Agent'], /^claude-code\//);
+    assert.equal(okOut.plan, 'max');
+    assert.equal(okOut.windows[0].remainingPct, 90);
+
+    const errOut = await probeQuota('claude', {
+      bin: '/bin/true',
+      sandboxOpts: { cliHome: tmp },
+      fetchFn: async () => ({ ok: false, status: 401 }),
+    });
+    assert.equal(errOut, null);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('loadAdapters includes built-in claude and wrapSandbox exposes .claude only when activeCli is claude', async () => {
+  const adapters = await loadAdapters();
+  const claude = adapters.get('claude');
+  assert.ok(claude, 'expected built-in claude adapter');
+  assert.equal(claude.displayName, 'Claude Code');
+  const cmd = claude.buildCommand({ bin: 'claude', prompt: 'hi', model: 'sonnet', effort: 'high' });
+  assert.ok(cmd.args.includes('--output-format'));
+  assert.ok(cmd.args.includes('json'));
+  assert.ok(cmd.args.includes('--model'));
+  assert.ok(cmd.args.includes('sonnet'));
+  assert.ok(cmd.args.includes('--effort'));
+  assert.ok(cmd.args.includes('high'));
+
+  if (hasBwrap()) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-claude-bwrap-'));
+    try {
+      const home = path.join(tmp, 'home');
+      const workdir = path.join(tmp, 'work');
+      fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+      fs.mkdirSync(workdir, { recursive: true });
+      fs.writeFileSync(path.join(home, '.claude.json'), '{}');
+
+      const other = wrapSandbox('/bin/true', [], { workdir, homeDir: home, useBwrap: true, activeCli: 'codex' }).args.join(' ');
+      assert.match(other, /--tmpfs \S*\.claude(\s|$)/);
+      assert.match(other, /--ro-bind \/dev\/null \S*\.claude\.json/);
+
+      const self = wrapSandbox('/bin/true', [], { workdir, homeDir: home, useBwrap: true, activeCli: 'claude' }).args.join(' ');
+      assert.match(self, /--bind \S*\.claude(\s|$)/);
+      assert.match(self, /--bind \S*\.claude\.json/);
+      assert.doesNotMatch(self, /--tmpfs \S*\.claude(\s|$)/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   }
 });

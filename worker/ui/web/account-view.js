@@ -64,6 +64,7 @@ async function openAccountWindow(node, cli, id = 'default') {
   const modal = document.getElementById('acctModal');
   renderAccountWindow();
   if (!modal.open) modal.showModal();
+  if (typeof maybeRefreshStaleQuotas === 'function') maybeRefreshStaleQuotas([at.node], { staleMs: 2 * 60_000 });
   await loadAccountWindow();
 }
 
@@ -296,6 +297,7 @@ async function openAccountsModal(focusCli = null, explicitNode = null) {
   showBoxError('accountsError', '');
   if (!modal.open) modal.showModal();
   renderAccountsOverview();
+  if (typeof maybeRefreshStaleQuotas === 'function') maybeRefreshStaleQuotas(null, { staleMs: 2 * 60_000 });
   await Promise.all(onlineNodeIds().map(async id => {
     const data = await fetchWithTimeout(apiUrl('/api/accounts', id), {}, 10_000).then(r => (r.ok ? r.json() : null)).catch(() => null);
     if (!data) return;

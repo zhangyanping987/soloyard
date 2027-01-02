@@ -1,11 +1,66 @@
 let refreshSeq = 0;
 let sseDebounceTimer = null;
 let secondaryRefreshTimer = null;
+const quotaAutoRefreshAt = new Map();
+const quotaAutoRefreshInFlight = new Set();
+
+function isNodeQuotaStale(nodeId, staleMs = 5 * 60_000) {
+  const now = Date.now();
+  const clis = typeof nodeClis === 'function' ? nodeClis(nodeId) : [];
+  const acctClis = (typeof acctCache !== 'undefined' ? acctCache.get(nodeId)?.clis : null)
+    ?? (nodeId === 'local' ? state.accounts?.clis : null)
+    ?? (state.fleet?.nodes ?? []).find(n => (nodeId === 'local' ? n.isLocal : n.id === nodeId))?.accounts?.clis
+    ?? [];
+  for (const grp of acctClis) {
+    const docCli = clis.find(c => c.name === grp.cli);
+    if (docCli && (!docCli.installed || docCli.disabled)) continue;
+    for (const a of grp.accounts ?? []) {
+      if (a.enabled === false || !a.canReadQuota) continue;
+      const updatedMs = Date.parse(a.quotaUpdatedAt ?? a.quota?.updatedAt ?? '');
+      if (!Number.isFinite(updatedMs) || (now - updatedMs) >= staleMs) return true;
+      const windows = a.quota?.windows ?? [];
+      if (windows.some(w => w?.resetAt && Number.isFinite(Date.parse(w.resetAt)) && Date.parse(w.resetAt) <= now)) return true;
+    }
+  }
+  return false;
+}
+
+function maybeRefreshStaleQuotas(nodeIds = null, { staleMs = 5 * 60_000, minGapMs = 2 * 60_000, force = false } = {}) {
+  const targets = Array.isArray(nodeIds) && nodeIds.length
+    ? nodeIds.filter(id => id && id !== 'ALL')
+    : (typeof onlineNodeIds === 'function' ? onlineNodeIds() : ['local']);
+  const now = Date.now();
+  const toRun = targets.filter(id => {
+    if (quotaAutoRefreshInFlight.has(id)) return false;
+    if (!force && now - (quotaAutoRefreshAt.get(id) ?? 0) < minGapMs) return false;
+    if (!force && !isNodeQuotaStale(id, staleMs)) return false;
+    return true;
+  });
+  for (const id of toRun) {
+    quotaAutoRefreshInFlight.add(id);
+    quotaAutoRefreshAt.set(id, now);
+    fetchWithTimeout(apiUrl('/api/accounts/refresh', id), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }, 20_000)
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (!data?.accounts?.clis) return;
+        if (typeof acctCache !== 'undefined') acctCache.set(id, data.accounts);
+        if (id === 'local') state.accounts = data.accounts;
+        const fn = (state.fleet?.nodes ?? []).find(n => (id === 'local' ? n.isLocal : n.id === id));
+        if (fn) fn.accounts = data.accounts;
+        if (document.getElementById('accountsModal')?.open && typeof renderAccountsOverview === 'function') renderAccountsOverview();
+        if (document.getElementById('acctModal')?.open && typeof renderAccountWindow === 'function') renderAccountWindow();
+        render();
+      })
+      .catch(() => {})
+      .finally(() => { quotaAutoRefreshInFlight.delete(id); });
+  }
+}
+
 function scheduleSecondaryModalRefresh() {
   clearTimeout(secondaryRefreshTimer);
   secondaryRefreshTimer = setTimeout(() => {
     if (document.getElementById('statsModal')?.open && typeof activeStatsView !== 'undefined' && activeStatsView?.reload) {
-      activeStatsView.reload();
+      activeStatsView.reload(true);
     }
     if (document.getElementById('auditModal')?.open && typeof openAuditModal === 'function') {
       openAuditModal();
@@ -167,6 +222,7 @@ async function refresh({ includeGithub = false, fresh = false } = {}) {
   } else {
     state.fleet = null;
   }
+  maybeRefreshStaleQuotas();
 }
 
 window.AgentFleetUI = {
@@ -186,6 +242,12 @@ refresh({ includeGithub: true }).finally(() => { showSigninPage(); FleetHelp.con
   },
 }); });
 setInterval(() => refresh(), 15000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    refresh();
+    maybeRefreshStaleQuotas();
+  }
+});
 try {
   const es = new EventSource('/api/events');
   es.addEventListener('update', evt => {
@@ -232,6 +294,7 @@ try {
         state.accounts = payload.accounts;
         if (payload.accounts?.clis) acctCache.set('local', payload.accounts);
         if (document.getElementById('accountsModal').open) renderAccountsOverview();
+        if (document.getElementById('acctModal')?.open && typeof renderAccountWindow === 'function') renderAccountWindow();
         render();
       }
       return;

@@ -318,6 +318,7 @@ export class FleetRunner {
       extraShareDirs: [...(this.config.sandboxExtraShareDirs ?? []), ...(adapter?.shareDirs ?? [])],
       disabledClis: this.config.disabledClis ?? [],
       hideDirs: this.config.sandboxHideDirs ?? [],
+      activeCli: cleanCli,
     };
     return {
       cli: cleanCli,
@@ -333,29 +334,45 @@ export class FleetRunner {
     };
   }
 
-  // Reads what every installed tool has left. Free, so it also runs on a timer and after each task.
+  // Reads what every installed tool has left in parallel. Free, so it runs every 5 min and after each task.
   async refreshQuotas(onlyCli = null) {
-    let updated = false;
-    for (const grp of this.getAccountsStatus()?.clis ?? []) {
-      if ((onlyCli && grp.cli !== onlyCli) || (this.config.disabledClis ?? []).includes(grp.cli)) continue;
-      const plugin = pluginOf(grp.cli);
-      if (plugin && !pluginAllows(this.config, plugin.id, 'quota')) continue;
-      for (const a of grp.accounts.filter(x => x.enabled && x.canReadQuota)) {
-        try {
-          const ctx = this._buildProbeContext(grp.cli, { accountId: a.id });
-          const out = await this.accountManager.refreshQuota(grp.cli, a.id, {
-            extraEnv: ctx.extraEnv,
-            bin: this._cliBin(grp.cli),
-            sandboxOpts: ctx.sandboxOpts,
-            sharedCaches: ctx.sharedCaches,
-            cwd: ctx.cwd,
+    if (!onlyCli && this._quotaRefreshInFlight) return this._quotaRefreshInFlight;
+    const run = async () => {
+      const jobs = [];
+      for (const grp of this.getAccountsStatus()?.clis ?? []) {
+        if ((onlyCli && grp.cli !== onlyCli) || (this.config.disabledClis ?? []).includes(grp.cli)) continue;
+        const plugin = pluginOf(grp.cli);
+        if (plugin && !pluginAllows(this.config, plugin.id, 'quota')) continue;
+        for (const a of grp.accounts.filter(x => x.enabled && x.canReadQuota)) {
+          jobs.push(async () => {
+            try {
+              const ctx = this._buildProbeContext(grp.cli, { accountId: a.id });
+              const out = await this.accountManager.refreshQuota(grp.cli, a.id, {
+                extraEnv: ctx.extraEnv,
+                bin: this._cliBin(grp.cli),
+                sandboxOpts: ctx.sandboxOpts,
+                sharedCaches: ctx.sharedCaches,
+                cwd: ctx.cwd,
+              });
+              return Boolean(out?.ok);
+            } catch {
+              return false;
+            }
           });
-          updated ||= out.ok;
-        } catch { /* keep the last reading */ }
+        }
       }
-    }
-    if (updated) this._publishDoctor();
-    return updated;
+      const results = await Promise.all(jobs.map(fn => fn()));
+      const updated = results.some(Boolean);
+      if (updated) {
+        this._publishDoctor();
+        this._emit('accounts_updated', { accounts: this.getAccountsStatus() });
+      }
+      return updated;
+    };
+    if (onlyCli) return run();
+    const p = run().finally(() => { if (this._quotaRefreshInFlight === p) this._quotaRefreshInFlight = null; });
+    this._quotaRefreshInFlight = p;
+    return p;
   }
 
   // Asks every tool which models it has, once a day or when somebody presses the button. Costs nothing.
@@ -2678,10 +2695,10 @@ export class FleetRunner {
     setTimeout(() => { if (this._started) this.refreshQuotas().catch(() => {}); }, 8000).unref?.();
     setTimeout(() => { if (this._started) this.refreshCliInfo().catch(() => {}); }, 20_000).unref?.();
     this._scheduleNextQuotaWait();
-    // Every run reads it afterwards anyway; this only keeps an idle tool's number from getting old.
+    // Keep live quotas and expired reset windows fresh every 5 minutes (model info still self-gates to 24h).
     this._quotaTimer = setInterval(() => {
       this.refreshQuotas().catch(() => {}).then(() => this.refreshCliInfo()).catch(() => {});
-    }, 6 * 60 * 60_000);
+    }, 5 * 60_000);
     this._quotaTimer.unref?.();
   }
 

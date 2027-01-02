@@ -2377,4 +2377,7 @@ Object.assign(window.FleetI18nEn.templates, {
   '项目记忆 ({})': 'Project Memory ({})',
   '已定 {} 条': '{} confirmed',
   '已定 {} 条 · {} 条待确认': '{} confirmed · {} to confirm',
+  'Anthropic 的写代码 AI': 'Anthropic coding AI',
+  'Anthropic 官方 npm 包': 'Official Anthropic npm package',
+  '额外额度': 'Extra usage',
 });

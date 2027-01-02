@@ -1,5 +1,8 @@
 // Remaining quota per AI tool, in the unit the platform itself uses (percent or credits).
 // Only asks the tools' own usage queries; never sends a prompt, so reading costs nothing.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { findBinary, sanitizeEnv, spawnProcess, wrapSandbox } from './platform.mjs';
 import { readCodexLimitsWithIdentity } from './codex-probe.mjs';
 import { resolveActiveGithubToken } from './github-auth.mjs';
@@ -97,6 +100,69 @@ export function parseCursorCliUsage(out) {
   return windows.length ? { windows, ...(out.plan ? { plan: String(out.plan).slice(0, 24) } : {}) } : null;
 }
 
+export function parseClaudeUsage(out, { plan = '' } = {}) {
+  if (!out || typeof out !== 'object') return null;
+  const windows = [];
+  const addWin = (entry, label, group = '') => {
+    const usedPct = Number(entry?.utilization);
+    if (!Number.isFinite(usedPct)) return;
+    windows.push({
+      ...(group ? { group } : {}),
+      label,
+      remainingPct: clampPct(100 - usedPct),
+      ...(entry?.resets_at ? { resetAt: toIso(entry.resets_at) } : {}),
+    });
+  };
+  addWin(out.five_hour, '每 5 小时');
+  addWin(out.seven_day, '每周');
+  addWin(out.seven_day_sonnet, '每周', 'Sonnet');
+  addWin(out.seven_day_opus, '每周', 'Opus');
+  if (out.extra_usage?.is_enabled) {
+    const usedPct = Number(out.extra_usage.utilization);
+    const limit = Number(out.extra_usage.monthly_limit);
+    const used = Number(out.extra_usage.used_credits);
+    if (Number.isFinite(usedPct)) {
+      windows.push({
+        label: '额外额度',
+        remainingPct: clampPct(100 - usedPct),
+        ...(Number.isFinite(used) && limit > 0 ? { remaining: Math.max(0, Math.round((limit - used) * 100) / 100), limit, unit: '积分' } : {}),
+      });
+    } else if (Number.isFinite(used) && limit > 0) {
+      const remaining = Math.max(0, Math.round((limit - used) * 100) / 100);
+      windows.push({
+        label: '额外额度',
+        remaining,
+        limit,
+        unit: '积分',
+        remainingPct: clampPct((remaining / limit) * 100),
+      });
+    }
+  }
+  const cleanPlan = String(plan ?? '').trim().slice(0, 24);
+  return windows.length ? { windows, ...(cleanPlan ? { plan: cleanPlan } : {}) } : null;
+}
+
+export function readClaudeOauthCredentials({ homeDir = os.homedir() } = {}) {
+  const candidates = [
+    path.join(homeDir, '.claude', '.credentials.json'),
+    path.join(homeDir, '.config', 'claude', '.credentials.json'),
+  ];
+  for (const file of candidates) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const oauth = raw?.claudeAiOauth ?? raw;
+      const accessToken = typeof oauth?.accessToken === 'string' ? oauth.accessToken.trim() : '';
+      if (!accessToken) continue;
+      return {
+        accessToken,
+        subscriptionType: typeof oauth?.subscriptionType === 'string' ? oauth.subscriptionType.trim() : '',
+      };
+    } catch { /* try next */ }
+  }
+  return null;
+}
+
 export function parseAgyUsage(out) {
   const windows = [];
   for (const g of out?.command?.data?.groups ?? []) {
@@ -142,6 +208,28 @@ const PROBES = {
     const parsed = parseCodexLimits(probed.result);
     if (!parsed) return null;
     return { ...parsed, accountFingerprint: probed.accountFingerprint ?? null };
+  },
+  // Read Anthropic OAuth usage directly outside bwrap so ~/.claude/.credentials.json is accessible.
+  claude: async ({ sandboxOpts, fetchFn = fetch }) => {
+    if (typeof fetchFn !== 'function') return null;
+    const creds = readClaudeOauthCredentials({ homeDir: sandboxOpts?.cliHome || os.homedir() });
+    if (!creds?.accessToken) return null;
+    try {
+      const res = await fetchFn('https://api.anthropic.com/api/oauth/usage', {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${creds.accessToken}`,
+          'anthropic-beta': 'oauth-2025-04-20',
+          'User-Agent': 'claude-code/2.1',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res?.ok) return null;
+      return parseClaudeUsage(await res.json(), { plan: creds.subscriptionType || '' });
+    } catch {
+      return null;
+    }
   },
   agy: async ({ bin, env, cwd, sandboxOpts, spawnFn }) => {
     const wrapped = wrapSandbox(bin, ['usage', '--json'], sandboxOpts ? { ...sandboxOpts, workdir: cwd } : { workdir: cwd });

@@ -1,0 +1,47 @@
+{
+  "$schema": "../schemas/plugin.schema.json",
+  "id": "claude",
+  "label": "Claude Code",
+  "about": "Anthropic 的写代码 AI",
+  "apps": [
+    "Claude"
+  ],
+  "install": {
+    "npm": "@anthropic-ai/claude-code",
+    "bin": [
+      "claude"
+    ],
+    "by": "Anthropic 官方 npm 包"
+  },
+  "tools": {
+    "claude": {
+      "login": {
+        "args": [
+          "auth",
+          "login"
+        ],
+        "command": "claude auth login",
+        "env": [
+          "ANTHROPIC_API_KEY"
+        ],
+        "mode": "url"
+      },
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "facts": [
+        {
+          "args": [
+            "auth",
+            "status"
+          ],
+          "plan": "subscriptionType",
+          "expiresAt": "loginExpiresAt"
+        }
+      ]
+    }
+  }
+}

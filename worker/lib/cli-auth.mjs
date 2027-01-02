@@ -216,6 +216,10 @@ export function detectLocalCliAuth(cliName, { homeDir = os.homedir(), env = proc
 
   if (cleanName === 'codex') {
     if (hasNonEmptyFile(p('.codex', 'auth.json'))) return foundFile(p('.codex', 'auth.json'));
+  } else if (cleanName === 'claude') {
+    for (const f of [p('.claude', '.credentials.json'), p('.claude.json'), p('.config', 'claude', 'credentials.json')]) {
+      if (hasNonEmptyFile(f)) return foundFile(f);
+    }
   } else if (cleanName === 'gemini') {
     for (const f of [p('.gemini', 'oauth_creds.json'), p('.gemini', 'google_accounts.json')]) {
       if (hasNonEmptyFile(f)) return foundFile(f);
