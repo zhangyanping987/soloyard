@@ -935,11 +935,16 @@ export function createUiServer({
         };
         const hasBody = !['GET', 'HEAD'].includes(method) && decoded?.body !== null && decoded?.body !== undefined;
         if (hasBody && decoded?.contentType) headers['Content-Type'] = String(decoded.contentType);
+        const tunnelTimeoutMs = rawPath.startsWith('/api/control/upgrade')
+          ? 120_000
+          : (rawPath.startsWith('/api/config/adapter/smoke') || rawPath.startsWith('/api/accounts/check') || rawPath.startsWith('/api/accounts/refresh') || rawPath === '/api/config/adapter/info' || rawPath.startsWith('/api/config/project'))
+            ? 100_000
+            : 30_000;
         const upstream = await fetch(`http://127.0.0.1:${boundPort}${rawPath}`, {
           method,
           headers,
           body: hasBody ? String(decoded.body) : undefined,
-          signal: AbortSignal.timeout((rawPath.startsWith('/api/config/adapter/smoke') || rawPath.startsWith('/api/accounts/check') || rawPath === '/api/config/adapter/info' || rawPath.startsWith('/api/config/project')) ? 100_000 : 30_000),
+          signal: AbortSignal.timeout(tunnelTimeoutMs),
         });
         const text = await upstream.text();
         await sendReply(encryptTunnelPayload({

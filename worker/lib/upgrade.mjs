@@ -183,17 +183,24 @@ export async function applyUpgrade(repoRoot, { cfgPath = null, dryRun = false } 
     await execFileAsync('git', ['-C', repoRoot, 'worktree', 'add', '--detach', tmpDir, target]);
     const files = listMjsFiles(tmpDir);
     checkedFiles = files.length;
-    for (const f of files) {
-      await execFileAsync(process.execPath, ['--check', f]);
-    }
+    const toCheck = [...files];
     const webDir = path.join(tmpDir, 'worker', 'ui', 'web');
     if (fs.existsSync(webDir)) {
       for (const ent of fs.readdirSync(webDir, { withFileTypes: true })) {
         if (ent.isFile() && ent.name.endsWith('.js')) {
-          await execFileAsync(process.execPath, ['--check', path.join(webDir, ent.name)]);
+          toCheck.push(path.join(webDir, ent.name));
         }
       }
     }
+    const concurrency = Math.min(8, Math.max(2, os.cpus().length || 2));
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(concurrency, toCheck.length) }, async () => {
+      while (cursor < toCheck.length) {
+        const idx = cursor++;
+        await execFileAsync(process.execPath, ['--check', toCheck[idx]]);
+      }
+    });
+    await Promise.all(workers);
     const docArgs = [path.join(tmpDir, 'bin', 'agent-fleet.mjs'), 'doctor', '--json'];
     if (cfgPath && fs.existsSync(cfgPath)) docArgs.push('--config', cfgPath);
     await execFileAsync(process.execPath, docArgs);

@@ -104,9 +104,19 @@ async function splitGoal() {
         break;
       }
       goal.job = job.id;
+      let polls = 0;
+      let netFails = 0;
       while (job.state === 'running') {
+        if (++polls > 150) throw new Error('拆解超时，请重试');
         await new Promise(r => { setTimeout(r, 2000); });
-        const res = await fetch(`/api/goal?id=${encodeURIComponent(goal.job)}`);
+        let res;
+        try {
+          res = await fetchWithTimeout(`/api/goal?id=${encodeURIComponent(goal.job)}`, {}, 15_000);
+          netFails = 0;
+        } catch (err) {
+          if (++netFails >= 3) throw err;
+          continue;
+        }
         job = await res.json();
         if (!res.ok) throw new Error(job.error);
       }

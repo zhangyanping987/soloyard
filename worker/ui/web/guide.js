@@ -209,9 +209,22 @@
     ta.remove();
   }
 
+  async function fetchTimed(url, opts = {}, timeoutMs = 20_000) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...opts, signal: opts.signal || ac.signal });
+    } catch (err) {
+      if (err?.name === 'AbortError') throw new Error('请求超时，请点重试');
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function apiGet(url) {
     try {
-      const r = await fetch(url, { cache: 'no-store' });
+      const r = await fetchTimed(url, { cache: 'no-store' }, 20_000);
       const data = await r.json().catch(() => ({}));
       if (!r.ok) return { __err: data.error || `HTTP ${r.status}`, __status: r.status };
       return data;
@@ -221,18 +234,19 @@
   }
 
   async function apiPost(url, body = {}) {
-    const r = await fetch(url, {
+    const isLong = /\/(upgrade|smoke|refresh|install|self-check)/.test(String(url));
+    const r = await fetchTimed(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-    });
+    }, isLong ? 120_000 : 45_000);
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { code: data.code });
     return data;
   }
 
   async function apiDelete(url) {
-    const r = await fetch(url, { method: 'DELETE' });
+    const r = await fetchTimed(url, { method: 'DELETE' }, 30_000);
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
     return data;

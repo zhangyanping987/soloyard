@@ -591,3 +591,16 @@ test('claude integration and OAuth usage probe are removed and bwrap uncondition
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('upgrade syntax checks run concurrently and relay tunnel gives long timeouts for upgrade and refresh', () => {
+  const upgradeSrc = fs.readFileSync(new URL('../worker/lib/upgrade.mjs', import.meta.url), 'utf8');
+  assert.match(upgradeSrc, /const concurrency = Math\.min\(8/);
+  assert.match(upgradeSrc, /Promise\.all\(workers\)/);
+
+  const serverSrc = fs.readFileSync(new URL('../worker/ui/server.mjs', import.meta.url), 'utf8');
+  assert.match(serverSrc, /rawPath\.startsWith\('\/api\/control\/upgrade'\)\s*\?\s*120_000/);
+  assert.match(serverSrc, /rawPath\.startsWith\('\/api\/accounts\/refresh'\)/);
+
+  const peersSrc = fs.readFileSync(new URL('../worker/ui/peers-routes.mjs', import.meta.url), 'utf8');
+  assert.match(peersSrc, /subPath\.startsWith\('\/api\/control\/upgrade'\)\s*\?\s*120_000/);
+});

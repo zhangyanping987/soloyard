@@ -51,7 +51,7 @@ function renderCliModalList() {
           if (!item) return;
           btn.disabled = true;
           btn.textContent = '接入中...';
-          const res = await fetch(apiUrl('/api/config/adapter'), {
+          const res = await fetchWithTimeout(apiUrl('/api/config/adapter'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -61,7 +61,7 @@ function renderCliModalList() {
               protocol: item.protocol || 'cli',
               args: item.args,
             }),
-          }).then(async r => ({ ok: r.ok, data: await r.json() }));
+          }, 30_000).then(async r => ({ ok: r.ok, data: await r.json() })).catch(e => ({ ok: false, data: { error: e.message } }));
           if (!res.ok) {
             btn.disabled = false;
             btn.textContent = '接入';
@@ -578,7 +578,7 @@ async function loadGhQuota(node = realNode(state.activeNode), { force = false } 
   if (!force && had && Date.now() - had.at < 10 * 60_000) return;
   ghQuotas.set(node, { ...had, at: Date.now() });
   try {
-    const res = await fetch(apiUrl(`/api/github/quota${force ? '?refresh=1' : ''}`, node));
+    const res = await fetchWithTimeout(apiUrl(`/api/github/quota${force ? '?refresh=1' : ''}`, node), {}, 20_000);
     const data = await res.json();
     if (!res.ok) throw new Error(res.status === 404 ? '这台电脑的版本太旧，先更新它' : data.error);
     ghQuotas.set(node, { at: Date.now(), data });
@@ -708,11 +708,11 @@ document.getElementById('cliSmokeAll').onclick = async () => {
         const t = targets[idx];
         btn.textContent = `测试中 (${doneCount}/${targets.length})...`;
         box.innerHTML = `<div class="banner"><div>正在并行测试 ${targets.length} 个工具（已完成 ${doneCount}/${targets.length}），最新：<b>${esc(t.displayName || t.name)}</b>...</div></div>`;
-        const res = await fetch(apiUrl('/api/config/adapter/smoke'), {
+        const res = await fetchWithTimeout(apiUrl('/api/config/adapter/smoke'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ name: t.name }),
-        }).then(async r => ({ ok: r.ok, data: await r.json() })).catch(e => ({ ok: false, data: { error: e.message } }));
+        }, 110_000).then(async r => ({ ok: r.ok, data: await r.json() })).catch(e => ({ ok: false, data: { error: e.message } }));
         doneCount += 1;
         if (res.ok && res.data.result) {
           const r = res.data.result;
@@ -737,7 +737,7 @@ document.getElementById('cliSmokeAll').onclick = async () => {
 };
 
 document.getElementById('cliRescan').onclick = e => withBusy(e.currentTarget, '正在重新检测...', async () => {
-  const res = await fetch(apiUrl('/api/doctor?refresh=1'));
+  const res = await fetchWithTimeout(apiUrl('/api/doctor?refresh=1'), {}, 30_000);
   if (!res.ok) throw new Error('没检测成，再试一次');
   state.doctor = await res.json();
   renderCliModalList();

@@ -2381,6 +2381,7 @@ Object.assign(window.FleetI18nEn.templates, {
   '没有要保存的记忆改动': 'No memory changes to save',
   '放弃未同步改动': 'Discard unsynced changes',
   '已放弃未同步改动，恢复为最新内容': 'Discarded unsynced changes and restored latest content',
+  '拆解超时，请重试': 'Goal split timed out. Please try again.',
   '项目记忆 ({})': 'Project Memory ({})',
   '已定 {} 条': '{} confirmed',
   '已定 {} 条 · {} 条待确认': '{} confirmed · {} to confirm',

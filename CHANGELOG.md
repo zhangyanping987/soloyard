@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0-beta.3] - 2027-01-02
+
+### Added
+- **UX & performance overhaul**: Added SWR/LRU caches, local bare-mirror `/api/memory` fast-paths, persistent sparse-checkout `plan-edit` cache, non-blocking project saves, batch goal dispatch (`POST /api/tasks/add-batch`), parallel project sync / CLI smoke / fleet upgrades, instant cached modals, 0ms optimistic UI writes with rollback, live `memory_updated` / `accounts_updated` SSE sync, and atomic synchronized node switching with a progress bar.
+- **Control UI clarity & fleet upgrades**: Task details clearly show resolved device, AI tool, model, and effort; added explicit defaults, task stepper, concise settings copy, 2D device×project filtering, always-visible check-update and one-click fleet upgrade controls with SemVer display, and manual OAuth authorization code input in CLI web login.
+- **Quota & sign-in improvements**: Added Grok and Cursor-CLI quota probes, shortened background quota refresh to 5 minutes with parallel probing and dynamic stats invalidation, removed manual-only/Doubao built-in sign-ins, and widened sign-in random jitter window to 45m.
+- **Account-safety & compliance disclaimers**: Added explicit no-Claude notices in the Control UI (`AI 工具` / `AI 插件`), `README.md`, `README.zh-CN.md`, `SECURITY.md`, and guides.
+
+### Changed
+- **Removed all Claude Code integrations & probes**: Deleted the built-in `claude` adapter, plugin manifest, `/api/oauth/usage` OAuth probe, local auth detection, and `setup-agent` `~/.claude*` target; Linux/WSL2 `bubblewrap` sandboxes unconditionally mask `~/.claude`, `~/.claude.json`, `~/.config/claude`, and `~/.local/share/claude`.
+- **Parallel upgrade syntax checks & aligned timeouts**: `applyUpgrade` checks `.mjs`/`.js` files concurrently; relay tunnel and Hub proxy timeouts now allow `120s` for `/api/control/upgrade` and `100s` for `/api/accounts/refresh`; remaining UI/wizard/feedback/goal polling calls now use explicit `AbortController` timeouts.
+
+### Fixed
+- **Project memory consistency & conflict recovery**: Fixed `LC_ALL` breaking bare-mirror missing-file detection, coalesced rapid memory edits with 400ms write-behind using server-assigned stable IDs, added `discard_failed` escape hatch and TOCTOU queue re-check for unrecoverable remote conflicts, and switched frontend rollback to authoritative `confirmedMem` to preserve `syncError` across rapid clicks.
+- **Migration & process-cleanup safety**: `migrateFromPollDir` now skips retired Claude roles with explicit warnings instead of suggesting a replacement adapter; `leftovers.mjs` normalizes `HOME`, verifies symlink targets via `realpathSync.native` before listing processes, and ignores `..` traversal arguments.
+- **Platform reliability**: Live D-Bus socket recovery on Linux, suppression of tiny `.recovery-*` alerts, collapsed cooldown `quota_low` warnings, and headless Windows scheduled task launching.
+
 ## [0.3.0-beta.2] - 2027-01-01
 
 ### Added

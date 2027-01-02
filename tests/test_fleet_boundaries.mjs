@@ -154,11 +154,11 @@ test('all board scripts initialize in HTML order with the real control IDs', () 
   const page = read('index.html');
   const noop = () => {};
   const element = () => ({ addEventListener: noop, removeAttribute: noop, setAttribute: noop,
-    querySelectorAll: () => [], dataset: {}, style: {}, classList: { add: noop, remove: noop, toggle: noop } });
+    querySelectorAll: () => [], dataset: {}, style: { setProperty: noop }, classList: { add: noop, remove: noop, toggle: noop } });
   const ids = new Map([...page.matchAll(/\sid="([^"]+)"/g)].map(m => [m[1], element()]));
   const document = { ...element(), documentElement: element(), body: element(),
     getElementById: id => ids.get(id) ?? null, querySelector: () => null };
-  const sandbox = { document, location: { hash: '', search: '' }, URLSearchParams, console,
+  const sandbox = { document, location: { hash: '', search: '' }, URLSearchParams, AbortController, console,
     setInterval: noop, clearInterval: noop, setTimeout: noop, clearTimeout: noop,
     fetch: () => new Promise(() => {}), addEventListener: noop };
   sandbox.window = sandbox;

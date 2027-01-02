@@ -922,10 +922,10 @@ export async function handlePeerRoutes(req, res, url, route, {
       const hasBody = !['GET', 'HEAD'].includes(req.method);
       const rawBody = hasBody ? await readRawBody(req) : null;
       if (subPath === '/api/config/project' && req.method === 'POST') await shareStore(runner, port, repoIn(rawBody), peerId);
-      const timeoutMs = subPath.startsWith('/api/config/adapter/smoke') || subPath.startsWith('/api/accounts/check') || subPath === '/api/config/adapter/info' || subPath.startsWith('/api/config/project') || subPath === '/api/accounts/refresh'
-        ? 100_000
-        : subPath.startsWith('/api/control/upgrade')
-          ? 60_000
+      const timeoutMs = subPath.startsWith('/api/control/upgrade')
+        ? 120_000
+        : (subPath.startsWith('/api/config/adapter/smoke') || subPath.startsWith('/api/accounts/check') || subPath === '/api/config/adapter/info' || subPath.startsWith('/api/config/project') || subPath === '/api/accounts/refresh')
+          ? 100_000
           : 20_000;
       const upstream = await callPeerTransport(runner, peer, targetPath, {
         method: req.method,

@@ -210,8 +210,10 @@ function askText({ title, hint = '', placeholder = '', okText = '保存', submit
   });
 }
 
-async function postJson(url, body, method = 'POST') {
-  const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) });
+async function postJson(url, body, method = 'POST', timeoutMs = null) {
+  const isLong = /\/api\/(control\/upgrade|config\/adapter\/(smoke|info)|accounts\/(check|refresh))/.test(String(url));
+  const ms = timeoutMs ?? (isLong ? 120_000 : 45_000);
+  const res = await fetchWithTimeout(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) }, ms);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || '没成功，再试一次'), { code: data.code });
   return data;

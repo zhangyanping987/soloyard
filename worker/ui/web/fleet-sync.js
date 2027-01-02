@@ -81,7 +81,7 @@ async function fetchFleetOverviewOnly({ fresh = false } = {}) {
   fleetFetchInFlight = true;
   const no = ++fleetAsked;
   try {
-    const fleet = await fetch(`/api/fleet/overview${fresh ? '?fresh=1' : ''}`).then(r => r.json()).catch(() => null);
+    const fleet = await fetchWithTimeout(`/api/fleet/overview${fresh ? '?fresh=1' : ''}`, {}, 15_000).then(r => r.json()).catch(() => null);
     if (fleet && no >= fleetShown) {
       fleetShown = no;
       state.fleet = fleet;
@@ -113,15 +113,15 @@ function scheduleRefresh(opts = {}) {
 
 async function fetchNodeBundle(targetNode) {
   try {
-    const r = await fetch(apiUrl('/api/node-snapshot', targetNode));
+    const r = await fetchWithTimeout(apiUrl('/api/node-snapshot', targetNode), {}, 15_000);
     if (r.ok) return await r.json();
     if (r.status !== 404) return null;
   } catch { /* fallback below */ }
   const [st, tk, dc, cfg] = await Promise.all([
-    fetch(apiUrl('/api/status', targetNode)).then(r => r.json()).catch(() => null),
-    fetch(apiUrl('/api/tasks', targetNode)).then(r => r.json()).catch(() => ({ tasks: [] })),
-    fetch(apiUrl('/api/doctor', targetNode)).then(r => r.json()).catch(() => null),
-    fetch(apiUrl('/api/config', targetNode)).then(r => r.json()).catch(() => null),
+    fetchWithTimeout(apiUrl('/api/status', targetNode), {}, 15_000).then(r => r.json()).catch(() => null),
+    fetchWithTimeout(apiUrl('/api/tasks', targetNode), {}, 15_000).then(r => r.json()).catch(() => ({ tasks: [] })),
+    fetchWithTimeout(apiUrl('/api/doctor', targetNode), {}, 15_000).then(r => r.json()).catch(() => null),
+    fetchWithTimeout(apiUrl('/api/config', targetNode), {}, 15_000).then(r => r.json()).catch(() => null),
   ]);
   return { status: st, tasks: tk?.tasks ?? [], doctor: dc, config: cfg, signin: st?.signin ?? null, accounts: st?.accounts ?? null };
 }
@@ -134,7 +134,7 @@ async function refresh({ includeGithub = false, fresh = false } = {}) {
   const isRemote = targetNode !== 'local' && targetNode !== 'ALL';
 
   // Step 1: Fetch local config & active node snapshot in parallel (never serial!).
-  const localCfgPromise = fetch('/api/config').then(r => r.json()).catch(() => null);
+  const localCfgPromise = fetchWithTimeout('/api/config', {}, 12_000).then(r => r.json()).catch(() => null);
   const activeBundlePromise = isRemote
     ? fetchNodeBundle(targetNode)
     : fetchNodeBundle('local');
@@ -195,7 +195,7 @@ async function refresh({ includeGithub = false, fresh = false } = {}) {
 
   // Step 2: Non-blocking GitHub status (fixes ALL-view skip bug)
   if (includeGithub) {
-    fetch('/api/github/status').then(r => r.json()).catch(() => null).then(localGh => {
+    fetchWithTimeout('/api/github/status', {}, 15_000).then(r => r.json()).catch(() => null).then(localGh => {
       if (!localGh) return;
       state.localGithub = localGh;
       if (state.activeNode === 'local' || state.activeNode === 'ALL') {
@@ -204,7 +204,7 @@ async function refresh({ includeGithub = false, fresh = false } = {}) {
       }
     });
     if (state.activeNode !== 'local' && state.activeNode !== 'ALL') {
-      fetch(apiUrl('/api/github/status')).then(r => r.json()).catch(() => null).then(gh => {
+      fetchWithTimeout(apiUrl('/api/github/status'), {}, 15_000).then(r => r.json()).catch(() => null).then(gh => {
         if (gh && seq === refreshSeq) { state.github = gh; render(); }
       });
     }

@@ -52,11 +52,23 @@ window.FleetHelp = (() => {
 
   const ALL = '/api/feedback?all=1';
   async function call(path, body) {
-    const res = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || '没成功，再试一次');
-    if (path === ALL) items = data.items;
-    return data;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), body ? 45_000 : 15_000);
+    try {
+      const res = await fetch(path, {
+        ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+        signal: ac.signal,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || '没成功，再试一次');
+      if (path === ALL) items = data.items;
+      return data;
+    } catch (err) {
+      if (err?.name === 'AbortError') throw new Error('请求超时，请点重试');
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   const STATES = {
