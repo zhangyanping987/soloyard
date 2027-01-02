@@ -39,6 +39,11 @@ function render() {
   const isRemote = state.activeNode !== 'local' && state.activeNode !== 'ALL';
   const showNodeBtns = !isAll;
   for (const id of ['btnNewTask', 'btnAgentSetup', 'btnStats', 'btnMemory']) document.getElementById(id).style.display = isLocalExecutiveNode() ? 'inline-flex' : 'none';
+  const btnMem = document.getElementById('btnMemory');
+  if (btnMem && typeof memoryOf === 'function') {
+    const waitingTotal = fleetProjects().reduce((sum, p) => sum + Number(memoryOf(p.repo)?.waiting ?? 0), 0);
+    btnMem.textContent = waitingTotal > 0 ? `项目记忆 (${waitingTotal})` : '项目记忆';
+  }
   document.getElementById('btnGithub').style.display = showNodeBtns ? 'inline-flex' : 'none';
   document.getElementById('btnRelay').style.display = showNodeBtns ? 'inline-flex' : 'none';
   // Always keep "检查更新" visible even in ALL-node view or when already up to date.
@@ -209,7 +214,14 @@ function render() {
       }
     }
   }
-  renderKpiStrip(st);
+  // Compute live KPI counts from current state.tasks (filtered by project/node scope, NOT statusFilter)
+  const kpiScopeActive = !isAll && hasPeers() && (state.config?.projects ?? []).some(p => (p.roles ?? []).length > 0) && state.nodeTaskScope === 'node';
+  const liveTasksForKpi = state.tasks.filter(t => {
+    if (state.repo !== 'ALL' && t.repo !== state.repo) return false;
+    if (kpiScopeActive && !taskBelongsToNode(t)) return false;
+    return true;
+  });
+  renderKpiStrip(st, liveTasksForKpi);
 
   const alertsEl = document.getElementById('alerts');
   // Only problems that stop work go on top; the rest is folded at the bottom of the page.
@@ -814,15 +826,22 @@ function renderReadyStrip() {
   });
 }
 
-function renderKpiStrip(st) {
+function renderKpiStrip(st, liveTasks = null) {
   const el = document.getElementById('kpiStrip');
   if (!el) return;
-  if (!st) {
+  if (!st && !liveTasks) {
     el.innerHTML = '';
     return;
   }
-  const c = st.counts || {};
-  const trouble = (st.alerts ?? []).some(a => a.level === 'bad' || a.code === 'node_offline');
+  const c = Array.isArray(liveTasks)
+    ? {
+        todo: liveTasks.filter(t => t.status === 'todo').length,
+        running: liveTasks.filter(t => t.status === 'running').length,
+        review: liveTasks.filter(t => t.status === 'review').length,
+        blocked: liveTasks.filter(t => t.status === 'blocked').length,
+      }
+    : (st?.counts || {});
+  const trouble = (st?.alerts ?? []).some(a => a.level === 'bad' || a.code === 'node_offline');
   const card = (key, label, accent, dot, sub) => {
     const n = c[key] ?? 0;
     return `<div class="kpi-card ${n > 0 ? accent : ''} ${state.statusFilter === key ? 'active' : ''}" data-kpi-filter="${key}" tabindex="0" role="button" aria-pressed="${state.statusFilter === key}">` +

@@ -204,11 +204,12 @@ test('saveMemoryChangesBatch applies multiple edits in a single commit and write
       _memory: new Map(),
       evaluateRepo: async () => ({ decisions: [] }),
     };
+    const events = [];
     const server = http.createServer(async (req, res) => {
       const u = new URL(req.url, 'http://x');
       const sendJson = (r, status, obj) => { r.writeHead(status, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(obj)); };
       const readJsonBody = async r => { let s = ''; for await (const c of r) s += c; return JSON.parse(s); };
-      await handleInsightRoutes(req, res, u, u.pathname, { runner, port: 0, sendJson, readJsonBody });
+      await handleInsightRoutes(req, res, u, u.pathname, { runner, port: 0, sendJson, readJsonBody, broadcast: e => events.push(e) });
     }).listen(0, '127.0.0.1');
     await new Promise(r => server.once('listening', r));
     const base = `http://127.0.0.1:${server.address().port}`;
@@ -220,6 +221,7 @@ test('saveMemoryChangesBatch applies multiple edits in a single commit and write
       assert.equal(r2.pendingSync, true);
       assert.equal(r2.records.length, 4);
       assert.equal(runner._memory.get('o/m').active, 4);
+      assert.ok(events.some(e => e.type === 'memory_updated' && e.repo === 'o/m' && e.pendingSync === true && e.counts.active === 4));
 
       // GET immediately returns the pending state (never reverts to mirror)
       const mid = await fetch(`${base}/api/memory?repo=o/m`).then(r => r.json());
@@ -236,6 +238,7 @@ test('saveMemoryChangesBatch applies multiple edits in a single commit and write
       assert.ok(flushed, 'expected write-behind queue to finish flushing');
       assert.equal(flushed.syncError, undefined);
       assert.equal(flushed.records.length, 4);
+      assert.ok(events.some(e => e.type === 'memory_updated' && e.repo === 'o/m' && e.pendingSync === false && e.counts.active === 4));
       // init (1) + saveMemoryChangesBatch (2) + coalesced write-behind (3) = 3 commits total
       assert.equal(gitExec(tmp, ['--git-dir', remote, 'rev-list', '--count', 'dev']).trim(), '3');
     } finally {

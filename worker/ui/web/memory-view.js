@@ -90,6 +90,7 @@ window.FleetMemory = (() => {
         mem = fetched;
         memCache.set(cacheKey, mem);
         error = '';
+        onChange(repo, mem);
         scheduleSyncPoll();
       } catch (err) {
         if (quiet || gen !== writeGen || syncingCount > 0) return;
@@ -208,9 +209,10 @@ window.FleetMemory = (() => {
       box.querySelector('[data-mem-on]').onchange = e => run({ action: e.target.checked ? 'enable' : 'disable' }, e.target.checked ? '打开了' : '关了，任务照常做');
     }
 
+    if (mem) onChange(repo, mem);
     render();
     load();
-    return { reload: load };
+    return { reload: () => load({ quiet: true }), repo, branch };
   }
   return { mount };
 })();

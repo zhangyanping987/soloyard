@@ -271,8 +271,9 @@ function renderDeps(el, hits) {
   el.scrollTop = top;
 }
 
+let activeStatsView = null;
 function openStatsModal() {
-  FleetStats.mount(document.getElementById('statsBody'), {
+  activeStatsView = FleetStats.mount(document.getElementById('statsBody'), {
     pro: state.pro, repo: state.repo === 'ALL' ? '' : state.repo,
     names: { cli: cliLabel, repo: projectDisplayLabel, role: id => FleetPlain.roleName(id, fleetProjects().flatMap(p => p.roles).filter(r => r.id === id)) },
     onOpen: (repo, id) => (state.tasks.some(t => t.repo === repo && t.id === id) ? openTask(repo, id) : showToast('这个任务已经归档，在项目的 docs/tasks/done.md 里', 'warn')),
@@ -282,6 +283,45 @@ function openStatsModal() {
 
 // How many proposed lines wait for a yes, as the computers last read it.
 const memoryOf = repo => (state.memory?.[repo]?.until > Date.now() ? state.memory[repo] : null) ?? [state.status, ...(state.fleet?.nodes ?? []).map(n => n.status)].map(s => s?.memory?.[repo]).find(Boolean) ?? null;
+let activeMemoryView = null;
+
+function paintMemoryBadgeAndOption(repo, counts) {
+  const waiting = Number(counts?.waiting ?? 0);
+  const active = Number(counts?.active ?? 0);
+  const pick = document.getElementById('memoryRepo');
+  if (pick) {
+    const opt = [...pick.options].find(o => o.value === repo);
+    if (opt) opt.textContent = `${projectDisplayLabel(repo)}${waiting ? `（${waiting} 条待确认）` : ''}`;
+  }
+  const badge = document.getElementById('memorySummaryBadge');
+  if (badge && document.getElementById('memoryModal')?.open && pick?.value === repo) {
+    badge.textContent = waiting ? `已定 ${active} 条 · ${waiting} 条待确认` : `已定 ${active} 条`;
+  }
+}
+
+function applyMemoryCounts(repo, counts) {
+  const next = { enabled: counts?.enabled !== false, active: Number(counts?.active ?? 0), waiting: Number(counts?.waiting ?? 0) };
+  state.memory = { ...state.memory, [repo]: { ...next, until: Date.now() + 6 * 60_000 } };
+  if (state.status) {
+    state.status.memory = { ...(state.status.memory ?? {}), [repo]: next };
+  }
+  if (state.fleet?.nodes?.length) {
+    for (const n of state.fleet.nodes) {
+      if (n?.isLocal && n.status) n.status.memory = { ...(n.status.memory ?? {}), [repo]: next };
+    }
+  }
+  paintMemoryBadgeAndOption(repo, next);
+}
+
+function syncMemoryState(repo, mem) {
+  const counts = {
+    enabled: mem?.enabled !== false,
+    active: (mem?.records ?? []).filter(x => x.status === 'active').length,
+    waiting: (mem?.records ?? []).filter(x => x.status === 'candidate').length,
+  };
+  applyMemoryCounts(repo, counts);
+  render();
+}
 
 function openMemoryModal(repo = '') {
   const projects = fleetProjects();
@@ -291,23 +331,22 @@ function openMemoryModal(repo = '') {
   pick.innerHTML = projects.map(p => `<option value="${esc(p.repo)}" ${p.repo === want ? 'selected' : ''}>${esc(projectDisplayLabel(p.repo))}${memoryOf(p.repo)?.waiting ? `（${memoryOf(p.repo).waiting} 条待确认）` : ''}</option>`).join('');
   pick.style.display = projects.length > 1 ? '' : 'none';
   const show = () => {
+    const cur = memoryOf(pick.value);
+    const badge = document.getElementById('memorySummaryBadge');
+    if (badge) badge.textContent = cur ? (cur.waiting ? `已定 ${Number(cur.active ?? 0)} 条 · ${cur.waiting} 条待确认` : `已定 ${Number(cur.active ?? 0)} 条`) : '';
     // A fresh box, so an answer for the project shown before cannot land in this one.
     const box = document.createElement('div');
     document.getElementById('memoryBody').replaceChildren(box);
-    FleetMemory.mount(box, {
+    activeMemoryView = FleetMemory.mount(box, {
       repo: pick.value, branch: getProjectMeta(pick.value)?.branch || 'dev', toast: showToast,
-      onChange: (r, mem) => {
-        const waiting = mem.records.filter(x => x.status === 'candidate').length;
-        state.memory = { ...state.memory, [r]: { waiting, until: Date.now() + 6 * 60_000 } }; // the computers look again within five minutes
-        const opt = [...pick.options].find(o => o.value === r);
-        if (opt) opt.textContent = `${projectDisplayLabel(r)}${waiting ? `（${waiting} 条待确认）` : ''}`;
-        render();
-      },
+      onChange: syncMemoryState,
     });
   };
   pick.onchange = show;
+  const dlg = document.getElementById('memoryModal');
+  if (!dlg.open) dlg.showModal();
   show();
-  return document.getElementById('memoryModal').showModal();
+  return dlg;
 }
 
 // Which of them the person has already seen, kept in this browser; a new one can also pop up outside the page.

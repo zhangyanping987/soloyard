@@ -1,5 +1,17 @@
 let refreshSeq = 0;
 let sseDebounceTimer = null;
+let secondaryRefreshTimer = null;
+function scheduleSecondaryModalRefresh() {
+  clearTimeout(secondaryRefreshTimer);
+  secondaryRefreshTimer = setTimeout(() => {
+    if (document.getElementById('statsModal')?.open && typeof activeStatsView !== 'undefined' && activeStatsView?.reload) {
+      activeStatsView.reload();
+    }
+    if (document.getElementById('auditModal')?.open && typeof openAuditModal === 'function') {
+      openAuditModal();
+    }
+  }, 2000);
+}
 let fleetFetchInFlight = false;
 let fleetFetchAgain = false;
 // A `fresh` request runs beside an ordinary one, so the answers can come back out of order.
@@ -181,9 +193,28 @@ try {
     try { payload = JSON.parse(evt?.data || 'null'); } catch { /* ignore */ }
     if (payload?.type === 'fleet_updated') {
       fetchFleetOverviewOnly({ fresh: false });
+      scheduleSecondaryModalRefresh();
+      return;
+    }
+    if (payload?.type === 'memory_updated' && payload.repo && payload.counts) {
+      if (typeof applyMemoryCounts === 'function') applyMemoryCounts(payload.repo, payload.counts);
+      if (
+        document.getElementById('memoryModal')?.open
+        && typeof activeMemoryView !== 'undefined'
+        && activeMemoryView?.repo === payload.repo
+        && payload.pendingSync === false
+      ) {
+        activeMemoryView.reload();
+      }
+      render();
+      scheduleSecondaryModalRefresh();
       return;
     }
     if (payload?.type === 'signin_updated' && payload.signin) {
+      if (state.fleet?.nodes?.length) {
+        const localNode = state.fleet.nodes.find(n => n.isLocal);
+        if (localNode) localNode.signin = payload.signin;
+      }
       if (state.activeNode === 'local' || state.activeNode === 'ALL') {
         state.signin = payload.signin;
         setSigninData('local', payload.signin);
@@ -193,6 +224,10 @@ try {
       return;
     }
     if (payload?.type === 'accounts_updated' && payload.accounts) {
+      if (state.fleet?.nodes?.length) {
+        const localNode = state.fleet.nodes.find(n => n.isLocal);
+        if (localNode) localNode.accounts = payload.accounts;
+      }
       if (state.activeNode === 'local' || state.activeNode === 'ALL') {
         state.accounts = payload.accounts;
         if (payload.accounts?.clis) acctCache.set('local', payload.accounts);
@@ -238,5 +273,6 @@ try {
       return;
     }
     scheduleRefresh();
+    scheduleSecondaryModalRefresh();
   });
 } catch {}

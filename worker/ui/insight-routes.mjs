@@ -42,17 +42,17 @@ function hasPendingOrFailed(runner, cacheKey) {
   return Boolean(q && (q.pending.length > 0 || q.flushing || q.failed.length > 0));
 }
 
-function scheduleMemoryFlush(runner, cacheKey, where, delayMs = MEMORY_FLUSH_DEBOUNCE_MS) {
+function scheduleMemoryFlush(runner, cacheKey, where, delayMs = MEMORY_FLUSH_DEBOUNCE_MS, broadcast = null) {
   const q = ensureMemQueue(runner, cacheKey);
   if (q.timer) clearTimeout(q.timer);
   q.timer = setTimeout(() => {
     q.timer = null;
-    flushMemoryQueue(runner, cacheKey, where).catch(() => {});
+    flushMemoryQueue(runner, cacheKey, where, broadcast).catch(() => {});
   }, delayMs);
   q.timer.unref?.();
 }
 
-async function flushMemoryQueue(runner, cacheKey, where) {
+async function flushMemoryQueue(runner, cacheKey, where, broadcast = null) {
   const q = ensureMemQueue(runner, cacheKey);
   if (q.flushing || q.pending.length === 0) return;
   q.flushing = true;
@@ -64,14 +64,18 @@ async function flushMemoryQueue(runner, cacheKey, where) {
       for (const item of q.pending) {
         try { merged = changeMemory(merged, item.change, { by: item.by }); } catch { /* keep last valid */ }
       }
+      const counts = memoryCounts(merged);
       getMemMap(runner).set(cacheKey, { mem: merged, at: Date.now(), pendingSync: true, syncError: '' });
-      runner._memory?.set(where.repo, memoryCounts(merged));
+      runner._memory?.set(where.repo, counts);
       q.syncError = '';
-      scheduleMemoryFlush(runner, cacheKey, where, 100);
+      broadcast?.({ type: 'memory_updated', repo: where.repo, branch: where.branch, counts, pendingSync: true });
+      scheduleMemoryFlush(runner, cacheKey, where, 100, broadcast);
     } else {
+      const counts = memoryCounts(authoritative);
       getMemMap(runner).set(cacheKey, { mem: authoritative, at: Date.now(), pendingSync: false, syncError: '' });
-      runner._memory?.set(where.repo, memoryCounts(authoritative));
+      runner._memory?.set(where.repo, counts);
       q.syncError = '';
+      broadcast?.({ type: 'memory_updated', repo: where.repo, branch: where.branch, counts, pendingSync: false });
       runner.evaluateRepo?.(where.repo)?.catch?.(() => {});
     }
   } catch (err) {
@@ -80,11 +84,12 @@ async function flushMemoryQueue(runner, cacheKey, where) {
     const cur = getMemMap(runner).get(cacheKey);
     if (cur) {
       getMemMap(runner).set(cacheKey, { ...cur, at: Date.now(), pendingSync: false, syncError: q.syncError });
+      broadcast?.({ type: 'memory_updated', repo: where.repo, branch: where.branch, counts: memoryCounts(cur.mem), pendingSync: false, syncError: q.syncError });
     }
   } finally {
     q.flushing = false;
     if (q.pending.length > 0 && !q.timer) {
-      scheduleMemoryFlush(runner, cacheKey, where, 100);
+      scheduleMemoryFlush(runner, cacheKey, where, 100, broadcast);
     }
   }
 }
@@ -112,7 +117,7 @@ function getMemFlight(runner) {
   return m;
 }
 
-function refreshMemoryBg(runner, cacheKey, where, loadFn, mirrorPath = '') {
+function refreshMemoryBg(runner, cacheKey, where, loadFn, mirrorPath = '', broadcast = null) {
   if (hasPendingOrFailed(runner, cacheKey)) return Promise.resolve(null);
   const flight = getMemFlight(runner);
   if (flight.has(cacheKey)) return flight.get(cacheKey);
@@ -126,8 +131,13 @@ function refreshMemoryBg(runner, cacheKey, where, loadFn, mirrorPath = '') {
   )
     .then(mem => {
       if (!mem || hasPendingOrFailed(runner, cacheKey)) return null;
+      const prev = runner._memory?.get(where.repo);
+      const counts = memoryCounts(mem);
       getMemMap(runner).set(cacheKey, { mem, at: Date.now(), pendingSync: false, syncError: '' });
-      runner._memory?.set(where.repo, memoryCounts(mem));
+      runner._memory?.set(where.repo, counts);
+      if (!prev || prev.waiting !== counts.waiting || prev.active !== counts.active || prev.enabled !== counts.enabled) {
+        broadcast?.({ type: 'memory_updated', repo: where.repo, branch: where.branch, counts, pendingSync: false });
+      }
       return mem;
     })
     .catch(() => null)
@@ -177,7 +187,7 @@ async function gather(runner, port, fresh) {
   return refreshGather(runner, port);
 }
 
-export async function handleInsightRoutes(req, res, url, route, { runner, port, sendJson, readJsonBody, loadFn = loadMemory, saveFn = saveMemoryChange }) {
+export async function handleInsightRoutes(req, res, url, route, { runner, port, sendJson, readJsonBody, loadFn = loadMemory, saveFn = saveMemoryChange, broadcast = null }) {
   if (!route.startsWith('/api/stats') && !route.startsWith('/api/memory') && !route.startsWith('/api/reports') && !route.startsWith('/api/routing')) return false;
   const reply = (status, obj) => { sendJson(res, status, obj); return true; };
   if (!runner?.dataDir) return reply(400, { error: '现在用不了' });
@@ -286,7 +296,7 @@ export async function handleInsightRoutes(req, res, url, route, { runner, port, 
         const cached = getMemMap(runner).get(memKey);
         if (cached) {
           if (!cached.pendingSync && Date.now() - cached.at >= MEMORY_TTL_MS) {
-            refreshMemoryBg(runner, memKey, where, loadFn, mirrorPath);
+            refreshMemoryBg(runner, memKey, where, loadFn, mirrorPath, broadcast);
           }
           return reply(200, {
             ...cached.mem,
@@ -298,7 +308,7 @@ export async function handleInsightRoutes(req, res, url, route, { runner, port, 
         if (localMem) {
           getMemMap(runner).set(memKey, { mem: localMem, at: Date.now(), pendingSync: false, syncError: '' });
           runner._memory?.set(repo, memoryCounts(localMem));
-          refreshMemoryBg(runner, memKey, where, loadFn, mirrorPath);
+          refreshMemoryBg(runner, memKey, where, loadFn, mirrorPath, broadcast);
           return reply(200, localMem);
         }
       }
@@ -318,7 +328,8 @@ export async function handleInsightRoutes(req, res, url, route, { runner, port, 
         q.failed = [];
         q.syncError = '';
         if (cached) getMemMap(runner).set(memKey, { ...cached, pendingSync: true, syncError: '' });
-        scheduleMemoryFlush(runner, memKey, where, 0);
+        broadcast?.({ type: 'memory_updated', repo, branch, counts: memoryCounts(cached?.mem ?? { enabled: true, records: [] }), pendingSync: true });
+        scheduleMemoryFlush(runner, memKey, where, 0, broadcast);
       }
       return reply(200, { ...(cached?.mem ?? { enabled: true, records: [] }), pendingSync: q.pending.length > 0 || q.flushing });
     }
@@ -328,20 +339,24 @@ export async function handleInsightRoutes(req, res, url, route, { runner, port, 
       const baseMem = cached?.mem ?? await readLocalMirrorMemory(mirrorPath, branch);
       if (baseMem) {
         const nextMem = changeMemory(baseMem, changePayload, { by: by || '用户' });
+        const counts = memoryCounts(nextMem);
         getMemMap(runner).set(memKey, { mem: nextMem, at: Date.now(), pendingSync: true, syncError: '' });
-        runner._memory?.set(repo, memoryCounts(nextMem));
+        runner._memory?.set(repo, counts);
         runner._writeAudit?.({ event: 'memory_change', source: String(req.headers['x-af-source'] || 'ui'), repo, action, by: by || '用户' });
+        broadcast?.({ type: 'memory_updated', repo, branch, counts, pendingSync: true });
         const q = ensureMemQueue(runner, memKey);
         q.syncError = '';
         q.pending.push({ by: by || '用户', change: changePayload });
-        scheduleMemoryFlush(runner, memKey, where, MEMORY_FLUSH_DEBOUNCE_MS);
+        scheduleMemoryFlush(runner, memKey, where, MEMORY_FLUSH_DEBOUNCE_MS, broadcast);
         return reply(200, { ...nextMem, pendingSync: true });
       }
     }
     const mem = await saveFn({ ...where, by: by || '用户', change: changePayload });
+    const counts = memoryCounts(mem);
     getMemMap(runner).set(memKey, { mem, at: Date.now(), pendingSync: false, syncError: '' });
-    runner._memory?.set(repo, memoryCounts(mem));
+    runner._memory?.set(repo, counts);
     runner._writeAudit?.({ event: 'memory_change', source: String(req.headers['x-af-source'] || 'ui'), repo, action, by: by || '用户' });
+    broadcast?.({ type: 'memory_updated', repo, branch, counts, pendingSync: false });
     return reply(200, mem);
   } catch (err) {
     return reply(400, { error: err?.message ?? '没有成功' });

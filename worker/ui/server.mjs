@@ -366,7 +366,7 @@ export function createUiServer({
 
       if (await handleGoalRoutes(req, res, url, route, { loopback, runner, port: server.address()?.port ?? port, sendJson, readJsonBody })) return;
 
-      if (await handleInsightRoutes(req, res, url, route, { runner, port: server.address()?.port ?? port, sendJson, readJsonBody })) return;
+      if (await handleInsightRoutes(req, res, url, route, { runner, port: server.address()?.port ?? port, sendJson, readJsonBody, broadcast })) return;
 
       if (await handlePeerRoutes(req, res, url, route, {
         loopback,

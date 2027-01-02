@@ -2374,4 +2374,7 @@ Object.assign(window.FleetI18nEn.templates, {
   '重试同步': 'Retry sync',
   '正在重新同步…': 'Retrying sync…',
   '没有要保存的记忆改动': 'No memory changes to save',
+  '项目记忆 ({})': 'Project Memory ({})',
+  '已定 {} 条': '{} confirmed',
+  '已定 {} 条 · {} 条待确认': '{} confirmed · {} to confirm',
 });
