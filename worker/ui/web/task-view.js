@@ -296,8 +296,13 @@ function openMemoryModal(repo = '') {
     document.getElementById('memoryBody').replaceChildren(box);
     FleetMemory.mount(box, {
       repo: pick.value, branch: getProjectMeta(pick.value)?.branch || 'dev', toast: showToast,
-      onChange: (r, mem) => { state.memory = { ...state.memory, [r]: { waiting: mem.records.filter(x => x.status === 'candidate').length, until: Date.now() + 6 * 60_000 } }; // the computers look again within five minutes
-        render(); },
+      onChange: (r, mem) => {
+        const waiting = mem.records.filter(x => x.status === 'candidate').length;
+        state.memory = { ...state.memory, [r]: { waiting, until: Date.now() + 6 * 60_000 } }; // the computers look again within five minutes
+        const opt = [...pick.options].find(o => o.value === r);
+        if (opt) opt.textContent = `${projectDisplayLabel(r)}${waiting ? `（${waiting} 条待确认）` : ''}`;
+        render();
+      },
     });
   };
   pick.onchange = show;

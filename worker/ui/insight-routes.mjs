@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { buildBatchReport, listBatchReports, saveBatchReport } from '../lib/batch-report.mjs';
 import { sanitizeAutoDecision } from '../lib/auto-router.mjs';
 import { resolveEffectiveNodeRole } from '../lib/config-store.mjs';
-import { loadMemory, memoryCounts, readLocalMirrorMemory, saveMemoryChange } from '../lib/memory.mjs';
+import { changeMemory, loadMemory, memoryCounts, readLocalMirrorMemory, saveMemoryChange, saveMemoryChangesBatch } from '../lib/memory.mjs';
 import { buildRecords, filterRecords, readArchive, readRuns, summarize } from '../lib/stats.mjs';
 import { annotateTimings, deviceUsage } from '../lib/stats-timing.mjs';
 import { ask, nodeClient } from './projects-routes.mjs';
@@ -18,6 +18,76 @@ const gathered = new WeakMap();
 const gatherInFlight = new WeakMap();
 const memoryCache = new WeakMap();
 const memoryInFlight = new WeakMap();
+const memoryWriteQueues = new WeakMap();
+const MEMORY_FLUSH_DEBOUNCE_MS = 400;
+
+function getMemQueues(runner) {
+  let m = memoryWriteQueues.get(runner);
+  if (!m) { m = new Map(); memoryWriteQueues.set(runner, m); }
+  return m;
+}
+
+function ensureMemQueue(runner, cacheKey) {
+  const queues = getMemQueues(runner);
+  let q = queues.get(cacheKey);
+  if (!q) {
+    q = { pending: [], failed: [], timer: null, flushing: false, syncError: '' };
+    queues.set(cacheKey, q);
+  }
+  return q;
+}
+
+function hasPendingOrFailed(runner, cacheKey) {
+  const q = getMemQueues(runner).get(cacheKey);
+  return Boolean(q && (q.pending.length > 0 || q.flushing || q.failed.length > 0));
+}
+
+function scheduleMemoryFlush(runner, cacheKey, where, delayMs = MEMORY_FLUSH_DEBOUNCE_MS) {
+  const q = ensureMemQueue(runner, cacheKey);
+  if (q.timer) clearTimeout(q.timer);
+  q.timer = setTimeout(() => {
+    q.timer = null;
+    flushMemoryQueue(runner, cacheKey, where).catch(() => {});
+  }, delayMs);
+  q.timer.unref?.();
+}
+
+async function flushMemoryQueue(runner, cacheKey, where) {
+  const q = ensureMemQueue(runner, cacheKey);
+  if (q.flushing || q.pending.length === 0) return;
+  q.flushing = true;
+  const batch = q.pending.splice(0, q.pending.length);
+  try {
+    const authoritative = await saveMemoryChangesBatch({ ...where, changes: batch });
+    if (q.pending.length > 0) {
+      let merged = authoritative;
+      for (const item of q.pending) {
+        try { merged = changeMemory(merged, item.change, { by: item.by }); } catch { /* keep last valid */ }
+      }
+      getMemMap(runner).set(cacheKey, { mem: merged, at: Date.now(), pendingSync: true, syncError: '' });
+      runner._memory?.set(where.repo, memoryCounts(merged));
+      q.syncError = '';
+      scheduleMemoryFlush(runner, cacheKey, where, 100);
+    } else {
+      getMemMap(runner).set(cacheKey, { mem: authoritative, at: Date.now(), pendingSync: false, syncError: '' });
+      runner._memory?.set(where.repo, memoryCounts(authoritative));
+      q.syncError = '';
+      runner.evaluateRepo?.(where.repo)?.catch?.(() => {});
+    }
+  } catch (err) {
+    q.failed = [...q.failed, ...batch];
+    q.syncError = err?.message ?? '同步失败';
+    const cur = getMemMap(runner).get(cacheKey);
+    if (cur) {
+      getMemMap(runner).set(cacheKey, { ...cur, at: Date.now(), pendingSync: false, syncError: q.syncError });
+    }
+  } finally {
+    q.flushing = false;
+    if (q.pending.length > 0 && !q.timer) {
+      scheduleMemoryFlush(runner, cacheKey, where, 100);
+    }
+  }
+}
 
 function withTimeout(promise, ms, msg = 'timeout') {
   let timer = null;
@@ -42,12 +112,21 @@ function getMemFlight(runner) {
   return m;
 }
 
-function refreshMemoryBg(runner, cacheKey, where, loadFn) {
+function refreshMemoryBg(runner, cacheKey, where, loadFn, mirrorPath = '') {
+  if (hasPendingOrFailed(runner, cacheKey)) return Promise.resolve(null);
   const flight = getMemFlight(runner);
   if (flight.has(cacheKey)) return flight.get(cacheKey);
-  const p = Promise.resolve(loadFn(where))
+  const useMirror = Boolean(mirrorPath && fs.existsSync(mirrorPath) && loadFn === loadMemory);
+  const p = (useMirror
+    ? (async () => {
+        runner.evaluateRepo?.(where.repo)?.catch?.(() => {});
+        return await readLocalMirrorMemory(mirrorPath, where.branch);
+      })()
+    : Promise.resolve(loadFn(where))
+  )
     .then(mem => {
-      getMemMap(runner).set(cacheKey, { mem, at: Date.now() });
+      if (!mem || hasPendingOrFailed(runner, cacheKey)) return null;
+      getMemMap(runner).set(cacheKey, { mem, at: Date.now(), pendingSync: false, syncError: '' });
       runner._memory?.set(where.repo, memoryCounts(mem));
       return mem;
     })
@@ -199,34 +278,68 @@ export async function handleInsightRoutes(req, res, url, route, { runner, port, 
     if (branch.startsWith('-')) return reply(400, { error: '分支名不对' });
     const where = { repo, url: own?.url ?? null, branch, sshKeyPath: own?.sshKeyPath ?? null, dataDir: runner.dataDir };
     const memKey = `${repo}@${branch}`;
+    const mirrorPath = runner.mirrorsDir
+      ? path.join(runner.mirrorsDir, `${repo.replace(/[^a-zA-Z0-9._-]/g, '_')}.git`)
+      : '';
     if (!change) {
       if (loadFn === loadMemory && url.searchParams.get('fresh') !== '1') {
         const cached = getMemMap(runner).get(memKey);
         if (cached) {
-          if (Date.now() - cached.at >= MEMORY_TTL_MS) refreshMemoryBg(runner, memKey, where, loadFn);
-          return reply(200, cached.mem);
+          if (!cached.pendingSync && Date.now() - cached.at >= MEMORY_TTL_MS) {
+            refreshMemoryBg(runner, memKey, where, loadFn, mirrorPath);
+          }
+          return reply(200, {
+            ...cached.mem,
+            ...(cached.pendingSync ? { pendingSync: true } : {}),
+            ...(cached.syncError ? { syncError: cached.syncError } : {}),
+          });
         }
-        const mirrorPath = runner.mirrorsDir
-          ? path.join(runner.mirrorsDir, `${repo.replace(/[^a-zA-Z0-9._-]/g, '_')}.git`)
-          : '';
         const localMem = await readLocalMirrorMemory(mirrorPath, branch);
         if (localMem) {
-          getMemMap(runner).set(memKey, { mem: localMem, at: Date.now() });
+          getMemMap(runner).set(memKey, { mem: localMem, at: Date.now(), pendingSync: false, syncError: '' });
           runner._memory?.set(repo, memoryCounts(localMem));
-          refreshMemoryBg(runner, memKey, where, loadFn);
+          refreshMemoryBg(runner, memKey, where, loadFn, mirrorPath);
           return reply(200, localMem);
         }
       }
       const mem = await loadFn(where);
-      if (loadFn === loadMemory) getMemMap(runner).set(memKey, { mem, at: Date.now() });
+      if (loadFn === loadMemory) getMemMap(runner).set(memKey, { mem, at: Date.now(), pendingSync: false, syncError: '' });
       return reply(200, mem);
     }
     if (resolveEffectiveNodeRole(runner.config ?? {}) === 'worker') return reply(403, { error: '这台是干活的电脑，请到主电脑上操作' });
     const by = String(body?.by ?? '').trim();
     if (/^lead:/i.test(by) && by.slice(5).trim().toLowerCase() !== repo.toLowerCase()) return reply(403, { error: '项目负责人只能改自己项目的记忆' });
     const action = String(body?.action ?? '');
-    const mem = await saveFn({ ...where, by: by || '用户', change: { action, id: body?.id, text: body?.text, scope: body?.scope, source: body?.source || (action === 'add' ? '手动添加' : '') } });
-    getMemMap(runner).set(memKey, { mem, at: Date.now() });
+    if (action === 'retry_sync') {
+      const q = ensureMemQueue(runner, memKey);
+      const cached = getMemMap(runner).get(memKey);
+      if (q.failed.length > 0) {
+        q.pending = [...q.failed, ...q.pending];
+        q.failed = [];
+        q.syncError = '';
+        if (cached) getMemMap(runner).set(memKey, { ...cached, pendingSync: true, syncError: '' });
+        scheduleMemoryFlush(runner, memKey, where, 0);
+      }
+      return reply(200, { ...(cached?.mem ?? { enabled: true, records: [] }), pendingSync: q.pending.length > 0 || q.flushing });
+    }
+    const changePayload = { action, id: body?.id, text: body?.text, scope: body?.scope, source: body?.source || (action === 'add' ? '手动添加' : '') };
+    if (saveFn === saveMemoryChange && body?.sync !== true) {
+      const cached = getMemMap(runner).get(memKey);
+      const baseMem = cached?.mem ?? await readLocalMirrorMemory(mirrorPath, branch);
+      if (baseMem) {
+        const nextMem = changeMemory(baseMem, changePayload, { by: by || '用户' });
+        getMemMap(runner).set(memKey, { mem: nextMem, at: Date.now(), pendingSync: true, syncError: '' });
+        runner._memory?.set(repo, memoryCounts(nextMem));
+        runner._writeAudit?.({ event: 'memory_change', source: String(req.headers['x-af-source'] || 'ui'), repo, action, by: by || '用户' });
+        const q = ensureMemQueue(runner, memKey);
+        q.syncError = '';
+        q.pending.push({ by: by || '用户', change: changePayload });
+        scheduleMemoryFlush(runner, memKey, where, MEMORY_FLUSH_DEBOUNCE_MS);
+        return reply(200, { ...nextMem, pendingSync: true });
+      }
+    }
+    const mem = await saveFn({ ...where, by: by || '用户', change: changePayload });
+    getMemMap(runner).set(memKey, { mem, at: Date.now(), pendingSync: false, syncError: '' });
     runner._memory?.set(repo, memoryCounts(mem));
     runner._writeAudit?.({ event: 'memory_change', source: String(req.headers['x-af-source'] || 'ui'), repo, action, by: by || '用户' });
     return reply(200, mem);

@@ -96,13 +96,13 @@ export function memoryPrompt(mem, { max = PROMPT_CHARS } = {}) {
 
 export async function readLocalMirrorMemory(mirrorPath, branch = 'dev') {
   if (!mirrorPath || !fs.existsSync(mirrorPath)) return null;
-  for (const ref of [`refs/remotes/origin/${branch}`, 'HEAD']) {
+  for (const ref of [`refs/remotes/origin/${branch}`, `refs/heads/${branch}`, 'HEAD']) {
     try {
       const stdout = await gitExecAsync(mirrorPath, ['show', `${ref}:${MEMORY_FILE}`]);
       return parseMemory(stdout);
     } catch (err) {
       const msg = `${err?.stderr ?? ''} ${err?.message ?? ''}`;
-      if (/does not exist in|exists on disk, but not in/i.test(msg)) {
+      if (/does not exist in|exists on disk, but not in|路徑不存在於|路径不存在于/i.test(msg)) {
         return parseMemory('');
       }
       if (/unknown revision|bad revision|ambiguous argument|invalid object name/i.test(msg)) {
@@ -126,6 +126,23 @@ export async function saveMemoryChange({ repo, url = null, branch = 'dev', sshKe
     edit: current => {
       const mem = changeMemory(parseMemory(current), change, { by });
       return { content: formatMemory(mem), message: `memory: ${VERBS[change.action]}`, result: mem };
+    },
+  });
+}
+
+export async function saveMemoryChangesBatch({ repo, url = null, branch = 'dev', sshKeyPath = null, changes = [], dataDir = null }) {
+  if (!Array.isArray(changes) || changes.length === 0) throw new Error('没有要保存的记忆改动');
+  return await editRepoFile({
+    repo, url, branch, sshKeyPath, file: MEMORY_FILE, dataDir,
+    edit: current => {
+      let mem = parseMemory(current);
+      for (const item of changes) {
+        mem = changeMemory(mem, item.change, { by: item.by ?? '用户' });
+      }
+      const message = changes.length === 1
+        ? `memory: ${VERBS[changes[0].change.action] ?? changes[0].change.action}`
+        : `memory: ${changes.length} updates`;
+      return { content: formatMemory(mem), message, result: mem };
     },
   });
 }

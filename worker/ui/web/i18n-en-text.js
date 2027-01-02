@@ -2369,4 +2369,9 @@ Object.assign(window.FleetI18nEn.templates, {
   '单次最多派出 50 条任务': 'You can dispatch at most 50 tasks at once',
   '第 {} 条任务缺少标题': 'Task {} is missing a title',
   '批量派发任务失败': 'Failed to dispatch batch tasks',
+  '后台同步中…': 'Syncing in background…',
+  '同步未完成：{}': 'Sync not finished: {}',
+  '重试同步': 'Retry sync',
+  '正在重新同步…': 'Retrying sync…',
+  '没有要保存的记忆改动': 'No memory changes to save',
 });

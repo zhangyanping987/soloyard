@@ -54,14 +54,19 @@ export function isOfflineError(err) {
   return OFFLINE_RE.test(`${err?.stderr ?? ''} ${err?.message ?? ''} ${err?.code ?? ''}`);
 }
 
-const gitEnv = env => mergeGitConfigEnv({
-  ...process.env,
-  GIT_TERMINAL_PROMPT: '0',
-  GCM_INTERACTIVE: 'never',
-  GIT_OPTIONAL_LOCKS: '0',
-  LANGUAGE: 'en',
-  ...env,
-}, storeGitEnv());
+const gitEnv = env => {
+  const base = { ...process.env };
+  delete base.LC_ALL;
+  return mergeGitConfigEnv({
+    ...base,
+    GIT_TERMINAL_PROMPT: '0',
+    GCM_INTERACTIVE: 'never',
+    GIT_OPTIONAL_LOCKS: '0',
+    LC_MESSAGES: 'C',
+    LANGUAGE: 'en',
+    ...env,
+  }, storeGitEnv());
+};
 
 export function gitExec(cwd, args, { env = {}, input, timeoutMs = 120_000 } = {}) {
   return execFileSync('git', ['-c', 'core.quotepath=false', ...args], {

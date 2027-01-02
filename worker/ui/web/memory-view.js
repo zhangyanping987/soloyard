@@ -9,6 +9,8 @@ window.FleetMemory = (() => {
     let mem = memCache.get(cacheKey) ?? null;
     let error = '';
     let syncingCount = 0;
+    let writeGen = 0;
+    let syncPollTimer = null;
     let writeChain = Promise.resolve();
     let editing = null; // a record's id, or 'new'
 
@@ -72,21 +74,40 @@ window.FleetMemory = (() => {
       return next;
     }
 
-    async function load() {
+    function scheduleSyncPoll() {
+      clearTimeout(syncPollTimer);
+      if (!mem?.pendingSync) return;
+      syncPollTimer = setTimeout(() => {
+        if (box.isConnected) load({ quiet: true });
+      }, 3000);
+    }
+
+    async function load({ quiet = false } = {}) {
+      const gen = writeGen;
       try {
-        mem = await call(`/api/memory?${new URLSearchParams({ repo, branch })}`);
+        const fetched = await call(`/api/memory?${new URLSearchParams({ repo, branch })}`);
+        if (gen !== writeGen || syncingCount > 0) return;
+        mem = fetched;
         memCache.set(cacheKey, mem);
         error = '';
-      } catch (err) { error = err.message; }
+        scheduleSyncPoll();
+      } catch (err) {
+        if (quiet || gen !== writeGen || syncingCount > 0) return;
+        error = err.message;
+      }
       render();
     }
 
     function run(change, done) {
       const prevMem = cloneMem(mem);
+      writeGen += 1;
       const optimistic = applyLocal(mem, change);
       if (optimistic) {
+        optimistic.pendingSync = true;
+        optimistic.syncError = '';
         mem = optimistic;
         memCache.set(cacheKey, mem);
+        onChange(repo, mem);
       }
       error = '';
       editing = null;
@@ -95,15 +116,19 @@ window.FleetMemory = (() => {
       writeChain = writeChain.then(async () => {
         try {
           const saved = await call('/api/memory/change', { repo, branch, ...change });
-          mem = saved;
-          memCache.set(cacheKey, mem);
+          if (syncingCount === 1) {
+            mem = saved;
+            memCache.set(cacheKey, mem);
+            scheduleSyncPoll();
+          }
           error = '';
           toast(done);
-          onChange(repo, mem);
+          onChange(repo, saved);
         } catch (err) {
-          if (prevMem) {
+          if (prevMem && syncingCount === 1) {
             mem = prevMem;
             memCache.set(cacheKey, mem);
+            onChange(repo, prevMem);
           }
           error = err.message;
         } finally {
@@ -111,6 +136,24 @@ window.FleetMemory = (() => {
           render(Boolean(error));
         }
       });
+    }
+
+    async function retrySync() {
+      syncingCount += 1;
+      error = '';
+      render();
+      try {
+        const saved = await call('/api/memory/change', { repo, branch, action: 'retry_sync' });
+        mem = saved;
+        memCache.set(cacheKey, mem);
+        toast('正在重新同步…');
+        scheduleSyncPoll();
+      } catch (err) {
+        error = err.message;
+      } finally {
+        syncingCount = Math.max(0, syncingCount - 1);
+        render();
+      }
     }
 
     const form = (r = {}) => `<div class="mem-form"><textarea data-mem-text rows="2" maxlength="200" aria-label="要记住的结论" placeholder="一句结论，例如：封面统一用 16:9">${esc(r.text)}</textarea>` +
@@ -132,7 +175,13 @@ window.FleetMemory = (() => {
       if (!mem) { box.innerHTML = error ? `<div class="hint" style="color:var(--bad);">没读到：${esc(error)}</div><div class="review-actions"><button type="button" class="sm" data-mem-again>再试一次</button></div>` : '<div class="hint">正在读取...</div>'; const b = box.querySelector('[data-mem-again]'); if (b) b.onclick = () => { error = ''; render(); load(); }; return; }
       const of = s => mem.records.filter(r => r.status === s).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
       const [waiting, active, old] = ['candidate', 'active', 'archived'].map(of);
-      box.innerHTML = (syncingCount > 0 ? '<div class="hint" style="margin-bottom:6px;">正在同步…</div>' : '') +
+      const syncHint = (syncingCount > 0 || mem.pendingSync)
+        ? '<div class="hint" style="margin-bottom:6px;">后台同步中…</div>'
+        : '';
+      const syncErrBanner = mem.syncError
+        ? `<div class="banner warn" style="margin-bottom:8px;"><div>${esc(`同步未完成：${mem.syncError}`)}</div><button type="button" class="sm" data-mem-retry-sync>重试同步</button></div>`
+        : '';
+      box.innerHTML = syncHint + syncErrBanner +
         (error ? `<div class="hint" style="color:var(--bad);">${esc(error)}</div>` : '') +
         (mem.enabled ? '' : '<div class="banner"><div>这个项目关了记忆：新任务不会带上下面这些，AI 也不会再提建议。</div></div>') +
         (waiting.length ? `<h4>AI 建议记住 <span class="col-count">${waiting.length}</span></h4>${waiting.map(row).join('')}` : '') +
@@ -148,6 +197,8 @@ window.FleetMemory = (() => {
           run({ action, id }, { confirm: '记住了，下一个新任务就会带上', archive: '不再用这条了', restore: '重新启用了' }[action]);
         };
       });
+      const retryBtn = box.querySelector('[data-mem-retry-sync]');
+      if (retryBtn) retryBtn.onclick = retrySync;
       const add = box.querySelector('[data-mem-new]');
       if (add) add.onclick = () => { editing = 'new'; render(); box.querySelector('[data-mem-text]').focus(); };
       const cancel = box.querySelector('[data-mem-cancel]');
