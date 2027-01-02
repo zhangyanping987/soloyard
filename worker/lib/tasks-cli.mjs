@@ -503,6 +503,66 @@ export async function reviewPlanTask({ repo, url = null, branch = 'dev', id, ver
   });
 }
 
+export async function reviewPlanTasksBatch({ repo, url = null, branch = 'dev', reviews = [], reviewer = '', onlyWaiting = false, sshKeyPath = null, dataDir = null } = {}) {
+  if (!Array.isArray(reviews) || reviews.length === 0) throw new Error('批量验收列表不能为空');
+  const remoteUrl = url || repoToUrl(repo);
+  const labelMap = { accept: 'accept', redo: 'send back', answer: 'answer the question on', escalate: 'ask the manager about', user: 'ask the user about', secondary: 'request secondary review of' };
+  return await withRepoLock(`${repo.trim().toLowerCase()}:${branch}`, async () => {
+    const out = await editPlan({
+      remoteUrl, branch, env: sshEnv(sshKeyPath), dataDir,
+      edit: current => {
+        let text = current;
+        const results = [];
+        const applied = [];
+        let skippedCount = 0;
+        for (const item of reviews) {
+          const id = Number(item?.id ?? item?.task);
+          try {
+            const { content, title, wasBlocked, already } = reviewPlanRow(text, {
+              id,
+              verdict: item.verdict,
+              note: item.note ?? '',
+              reviewer: item.reviewer ?? reviewer,
+              assign: item.assign ?? null,
+              onlyWaiting: item.onlyWaiting ?? onlyWaiting,
+              expectedNote: item.expectedNote ?? null,
+              secondaryReviewer: item.secondaryReviewer ?? null,
+              startNow: Boolean(item.startNow),
+            });
+            text = content;
+            const entry = {
+              id,
+              ok: true,
+              verdict: item.verdict,
+              title,
+              ...(already ? { already } : {}),
+              ...(wasBlocked ? { wasBlocked: true } : {}),
+            };
+            results.push(entry);
+            applied.push(entry);
+          } catch (err) {
+            if (onlyWaiting && (err?.code === 'ALREADY_REVIEWED' || /任务表里没有 #\d+/.test(String(err?.message ?? '')))) {
+              skippedCount += 1;
+              results.push({ id, ok: false, skipped: true, code: err?.code || 'ALREADY_REVIEWED', error: err.message });
+              continue;
+            }
+            throw err;
+          }
+        }
+        if (applied.length === 0) {
+          return { content: current, message: '', result: { results, appliedCount: 0, skippedCount } };
+        }
+        const ids = applied.map(r => `#${r.id}`).join(', ').slice(0, 60);
+        const message = applied.length === 1
+          ? `plan: ${labelMap[applied[0].verdict] ?? 'review'} task #${applied[0].id} ${applied[0].title.slice(0, 60)}`
+          : `plan: batch review ${applied.length} tasks (${ids})`;
+        return { content: text, message, result: { results, appliedCount: applied.length, skippedCount } };
+      },
+    });
+    return { ok: true, repo, branch, ...out };
+  });
+}
+
 export async function dispatchPlanTask({
   repo,
   url = null, // the project's own address, when it is not on github.com

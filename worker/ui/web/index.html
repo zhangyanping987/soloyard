@@ -537,6 +537,31 @@
           <div class="hint">决策升级顺序：负责人 → 总经理 → 用户。项目和派单设置可覆盖这里的全局默认值。</div>
         </div>
         <div class="settings-section">
+          <h4>省额度与批量验收</h4>
+          <div class="settings-grid">
+            <label class="check-line"><input type="checkbox" id="rmReviewBatchEnabled" checked /> 多任务合并一次验收（默认：开）</label>
+            <div class="field" style="margin:0;">
+              <label for="rmReviewBatchMax">单批最多合并条数</label>
+              <input id="rmReviewBatchMax" type="number" min="2" max="12" value="8" />
+            </div>
+          </div>
+          <label class="check-line" style="margin-top:4px;"><input type="checkbox" id="rmTieredEnabled" /> 开启省额度分层验收（L0/L1/L2，默认：关）</label>
+          <div id="rmTieredDetails" style="display:none;margin-top:6px;">
+            <label class="check-line"><input type="checkbox" id="rmTieredAutoL0" /> L0 低风险自动放行（仅文档/文案/样式 ≤ 40 行且合并测试通过）</label>
+            <div class="settings-grid" style="margin-top:6px;">
+              <div class="field" style="margin:0;">
+                <label for="rmTieredL1Cli">L1 初审与答疑用便宜 AI</label>
+                <select id="rmTieredL1Cli"></select>
+              </div>
+              <div class="field" style="margin:0;">
+                <label>L1 初审用的模型</label>
+                <div id="rmTieredL1Pick"></div>
+              </div>
+            </div>
+          </div>
+          <div class="hint">L0 门禁自动放行 → L1 便宜模型初审答疑 → L2 高级模型（总经理）整批终审。</div>
+        </div>
+        <div class="settings-section">
           <h4>主控建议与可选模块</h4>
           <div class="field" id="rmAdviceBox" style="display:none;margin:0;">
             <label for="rmAdvice">任务卡住或等你验收时</label>

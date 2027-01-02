@@ -243,6 +243,48 @@ function sanitizeReviewPolicy(policy = {}, { strict = false } = {}) {
   if (policy.fallbackOnCooldown !== undefined) {
     out.fallbackOnCooldown = Boolean(policy.fallbackOnCooldown);
   }
+  if (policy.batchReview !== undefined) {
+    if (typeof policy.batchReview === 'boolean') out.batchReview = policy.batchReview;
+    else if (strict) throw new Error('批量验收开关格式不对');
+  }
+  if (policy.batchMaxTasks !== undefined && policy.batchMaxTasks !== null && policy.batchMaxTasks !== '') {
+    const n = Math.floor(Number(policy.batchMaxTasks));
+    if (Number.isFinite(n) && n >= 2 && n <= 12) out.batchMaxTasks = n;
+    else if (strict) throw new Error('单批最多合并验收条数应为 2 到 12 的整数');
+  }
+  if (policy.batchMaxDiffLines !== undefined && policy.batchMaxDiffLines !== null && policy.batchMaxDiffLines !== '') {
+    const n = Math.floor(Number(policy.batchMaxDiffLines));
+    if (Number.isFinite(n) && n >= 200 && n <= 5000) out.batchMaxDiffLines = n;
+    else if (strict) throw new Error('单批验收改动行数上限应为 200 到 5000 的整数');
+  }
+  if (policy.tieredReview && typeof policy.tieredReview === 'object' && !Array.isArray(policy.tieredReview)) {
+    const tr = policy.tieredReview;
+    if (tr.enabled !== undefined && typeof tr.enabled !== 'boolean') {
+      if (strict) throw new Error('分层验收开关格式不对');
+    }
+    if (tr.autoAcceptLowRisk !== undefined && typeof tr.autoAcceptLowRisk !== 'boolean') {
+      if (strict) throw new Error('L0 自动放行开关格式不对');
+    }
+    const tOut = {
+      enabled: tr.enabled === true,
+      autoAcceptLowRisk: tr.autoAcceptLowRisk === true,
+    };
+    const maxLines = Math.floor(Number(tr.maxLowRiskLines));
+    tOut.maxLowRiskLines = Number.isFinite(maxLines) ? Math.max(10, Math.min(200, maxLines)) : 40;
+    const maxFiles = Math.floor(Number(tr.maxLowRiskFiles));
+    tOut.maxLowRiskFiles = Number.isFinite(maxFiles) ? Math.max(1, Math.min(10, maxFiles)) : 5;
+    if (tr.l1Cli !== undefined) {
+      const l1 = String(tr.l1Cli ?? '').trim();
+      if (!l1) tOut.l1Cli = '';
+      else if (validTool(l1)) tOut.l1Cli = l1;
+      else if (strict) throw new Error(`无效的 L1 初审软件：${l1}`);
+    }
+    if (tr.l1Model !== undefined) {
+      tOut.l1Model = normalizeModelId(tr.l1Model);
+      if (normalizeEffort(tr.l1Effort)) tOut.l1Effort = normalizeEffort(tr.l1Effort);
+    }
+    out.tieredReview = tOut;
+  }
   return out;
 }
 

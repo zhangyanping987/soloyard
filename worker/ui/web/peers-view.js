@@ -241,6 +241,35 @@ function openRelayModal(initialTab = 'devices') {
   if (rmSecEn) rmSecEn.checked = rp.secondaryReview?.enabled === true;
   const rmSecRev = document.getElementById('rmSecondaryReviewer');
   if (rmSecRev) rmSecRev.value = rp.secondaryReview?.reviewer ?? 'gm';
+  const rmBatchEn = document.getElementById('rmReviewBatchEnabled');
+  if (rmBatchEn) rmBatchEn.checked = rp.batchReview !== false;
+  const rmBatchMax = document.getElementById('rmReviewBatchMax');
+  if (rmBatchMax) rmBatchMax.value = rp.batchMaxTasks ?? 8;
+  const tieredRp = rp.tieredReview ?? {};
+  const rmTieredEn = document.getElementById('rmTieredEnabled');
+  const rmTieredBox = document.getElementById('rmTieredDetails');
+  if (rmTieredEn) {
+    rmTieredEn.checked = tieredRp.enabled === true;
+    const syncTiered = () => { if (rmTieredBox) rmTieredBox.style.display = rmTieredEn.checked ? 'block' : 'none'; };
+    rmTieredEn.onchange = syncTiered;
+    syncTiered();
+  }
+  const rmTieredAutoL0 = document.getElementById('rmTieredAutoL0');
+  if (rmTieredAutoL0) rmTieredAutoL0.checked = tieredRp.autoAcceptLowRisk === true;
+  const rmTieredCli = document.getElementById('rmTieredL1Cli');
+  if (rmTieredCli) {
+    rmTieredCli.innerHTML = '<option value="">跟随负责人岗位设置</option>' + getCliChoices(tieredRp.l1Cli ?? '').map(c => `<option value="${esc(c.value)}">${esc(c.label)}</option>`).join('');
+    rmTieredCli.value = tieredRp.l1Cli ?? '';
+    const showL1Models = (model = '', effort = '') => {
+      const box = document.getElementById('rmTieredL1Pick');
+      if (!box) return;
+      box.innerHTML = rmTieredCli.value || model
+        ? FleetModels.html({ cli: rmTieredCli.value, node: realNode(state.activeNode), model, effort })
+        : '<div class="hint">先选用哪个 AI</div>';
+    };
+    rmTieredCli.onchange = () => showL1Models();
+    showL1Models(tieredRp.l1Model ?? '', tieredRp.l1Effort ?? '');
+  }
   const rmSched = document.getElementById('rmScheduleMode');
   if (rmSched) rmSched.value = state.config?.schedulePolicy?.mode ?? 'auto_parallel';
   const rmAutoBatch = document.getElementById('rmAutoBatchReport');
@@ -1311,6 +1340,7 @@ document.getElementById('rmSave').onclick = async () => {
     if (exp) expiresAt[cli] = String(orig).slice(0, 10) === exp ? orig : `${exp}T23:59:59.000Z`;
   });
   const reviewPick = FleetModels.read(document.getElementById('rmReviewPick'));
+  const l1Pick = document.getElementById('rmTieredL1Pick') ? FleetModels.read(document.getElementById('rmTieredL1Pick')) : { model: '', effort: '' };
   const reservedRaw = document.getElementById('rmReservedClis')?.value ?? '';
   const resumeEl = document.getElementById('rmResumeCodex');
   const autoEl = document.getElementById('rmAutoRouting');
@@ -1353,6 +1383,18 @@ document.getElementById('rmSave').onclick = async () => {
       },
       onFailure: document.getElementById('rmReviewOnFailure')?.value || 'retry',
       fallbackOnCooldown: Boolean(document.getElementById('rmReviewFallbackCooldown')?.checked),
+      batchReview: document.getElementById('rmReviewBatchEnabled')?.checked !== false,
+      batchMaxTasks: Number(document.getElementById('rmReviewBatchMax')?.value ?? 8),
+      ...(state.config?.reviewPolicy?.batchMaxDiffLines ? { batchMaxDiffLines: state.config.reviewPolicy.batchMaxDiffLines } : {}),
+      tieredReview: {
+        enabled: Boolean(document.getElementById('rmTieredEnabled')?.checked),
+        autoAcceptLowRisk: Boolean(document.getElementById('rmTieredAutoL0')?.checked),
+        ...(state.config?.reviewPolicy?.tieredReview?.maxLowRiskFiles ? { maxLowRiskFiles: state.config.reviewPolicy.tieredReview.maxLowRiskFiles } : {}),
+        ...(state.config?.reviewPolicy?.tieredReview?.maxLowRiskLines ? { maxLowRiskLines: state.config.reviewPolicy.tieredReview.maxLowRiskLines } : {}),
+        l1Cli: document.getElementById('rmTieredL1Cli')?.value.trim() || '',
+        l1Model: l1Pick.model,
+        ...(l1Pick.effort ? { l1Effort: l1Pick.effort } : {}),
+      },
     },
     schedulePolicy: {
       mode: document.getElementById('rmScheduleMode')?.value || 'auto_parallel',

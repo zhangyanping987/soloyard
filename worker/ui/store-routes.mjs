@@ -54,7 +54,7 @@ async function stateOf(runner, repo) {
     uses: [...projects, ...mergeFor].some(p => p.repo === repo),
     branch: projects.find(p => p.repo === repo)?.branch ?? null,
     paused: Boolean(runner.paused),
-    running: (runner.getSnapshot?.().activeRuns ?? []).filter(r => r.repo === repo).map(r => r.task),
+    running: (runner.getSnapshot?.().activeRuns ?? []).filter(r => r.repo === repo).flatMap(r => (Array.isArray(r.tasks) && r.tasks.length ? r.tasks : [r.task])),
     has: Boolean(store.urlOf(repo)),
     backup: store.urlOf(repo) ? await store.backupState(repo) : null,
     job: store.jobs.get(repo) ?? null,

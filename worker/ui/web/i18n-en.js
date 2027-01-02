@@ -2,6 +2,15 @@
 // Zero external dependencies. Loaded before i18n.js.
 window.FleetI18nEn = (() => {
   const exact = {
+    '。': '.',
+    '省额度与批量验收': 'Quota-saving & batch review',
+    '多任务合并一次验收（默认：开）': 'Combine multiple tasks into one review (default: on)',
+    '单批最多合并条数': 'Max tasks per batch review',
+    '开启省额度分层验收（L0/L1/L2，默认：关）': 'Enable tiered review funnel (L0/L1/L2, default: off)',
+    'L0 低风险自动放行（仅文档/文案/样式 ≤ 40 行且合并测试通过）': 'L0 auto-accept low-risk diffs (docs/copy/CSS ≤ 40 lines with passing merge tests)',
+    'L1 初审与答疑用便宜 AI': 'L1 affordable AI for first review & Q&A',
+    'L1 初审用的模型': 'L1 model',
+    'L0 门禁自动放行 → L1 便宜模型初审答疑 → L2 高级模型（总经理）整批终审。': 'L0 gate auto-accepts → L1 affordable model reviews & answers → L2 high-tier manager does final batch review.',
     '验收方式': 'Review method',
     '负责人先验，拿不准交总经理': 'Lead review, escalate if needed',
     '总经理直接验收': 'Manager review',
@@ -1555,6 +1564,9 @@ window.FleetI18nEn = (() => {
     [/^已完成 (\d+)$/, (_, n) => `Done ${n}`],
     [/^排队，等 (#?\d+) 做完$/, (_, id) => `Queued, waiting for ${id}`],
     [/^等 (#?\d[\d、,\s#]*)$/, (_, ids) => `Waiting for ${ids.replace(/[、]/g, ', ')}`],
+    [/^在验收 (#?\d[\d、,\s#]*)$/, (_, ids) => `Reviewing ${ids.replace(/[、]/g, ', ')}`],
+    [/^正在做 (#?\d[\d、,\s#]*)$/, (_, ids) => `Working on ${ids.replace(/[、]/g, ', ')}`],
+    [/^批量验收 (#?\d[\d、,\s#]*)$/, (_, ids) => `Batch reviewing ${ids.replace(/[、]/g, ', ')}`],
     [/^正在执行 #(\d+)$/, (_, id) => `Running #${id}`],
     [/^点击查看任务 #(\d+) 详情$/, (_, id) => `Open task #${id} details`],
     [/^点击进入管理 (.+)$/, (_, name) => `Manage ${name}`],

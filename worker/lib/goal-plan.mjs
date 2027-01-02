@@ -26,12 +26,28 @@ export function buildGoalPrompt({ goal, repo, branch, roles, open = [] }) {
     `能一条做完就只写一条，最多 ${MAX_TASKS} 条。会改到同一处的、有先后的，用 after 写清要等第几条。同类的小事合在一条里，来回派也要花时间。`,
     '不要替用户决定花钱、公开发布、删数据、放宽权限；要用到这些的写进 ask。',
     `把结果写进当前文件夹的 ${ANSWER_FILE}：`,
-    '{ "summary": "一两句大白话说打算怎么做", "tasks": [{ "title": "做什么，30 字以内", "role": "上面的岗位代号", "done": "怎样算做好，写能检查的结果，200 字以内", "after": [1] }], "ask": ["一定要用户先定的事，没有就留空，最多 3 条"] }',
+    '{ "summary": "一两句大白话说打算怎么做", "tasks": [{ "title": "做什么，30 字以内", "role": "上面的岗位代号", "done": "怎样算做好，写能检查的结果，200 字以内", "files": ["预计改动的相对路径或目录，可选"], "verify": "验收命令或检查方式（如 npm test），可选", "after": [1] }], "ask": ["一定要用户先定的事，没有就留空，最多 3 条"] }',
   ].filter(Boolean).join('\n');
 }
 
 // Marks such as [review:…] are ours to set.
 const text = (v, max) => scrub(String(v ?? '').replace(/\[(options|review):[^\]]*\]/g, ' ').replace(/[\s|；]+/g, ' ').trim().slice(0, max));
+
+function cleanWorkPaths(rawFiles) {
+  const list = Array.isArray(rawFiles) ? rawFiles : [];
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    const p = String(item ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!p || p.length > 160) continue;
+    if (p.startsWith('/') || p.includes('..') || /^[a-zA-Z]:/.test(p) || /[\0-\x1f\x7f]/.test(p)) continue;
+    if (seen.has(p)) continue;
+    seen.add(p);
+    out.push(p);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
 
 // Whatever comes back, only known roles and earlier tasks to wait for get through.
 export function readGoalPlan(raw, { roles = [] } = {}) {
@@ -41,9 +57,19 @@ export function readGoalPlan(raw, { roles = [] } = {}) {
     const title = text(t?.title, 60);
     if (!title || tasks.length >= MAX_TASKS) continue;
     place.set(i + 1, tasks.length + 1);
+    const workPaths = cleanWorkPaths(t?.files);
+    const verify = text(t?.verify, 120);
+    const baseNote = plainNote(text(t.done, 400), 400);
+    const note = verify && !baseNote.includes(verify)
+      ? plainNote([baseNote, `验证：${verify}`].filter(Boolean).join('；'), 500)
+      : baseNote;
     tasks.push({
-      title, note: plainNote(text(t.done, 400), 400), role: roles.some(r => r.id === t.role) ? t.role : '',
+      title,
+      note,
+      role: roles.some(r => r.id === t.role) ? t.role : '',
       after: [...new Set((Array.isArray(t.after) ? t.after : []).map(Number).filter(n => n <= i && place.has(n)).map(n => place.get(n)))],
+      ...(workPaths.length ? { workPaths } : {}),
+      ...(verify ? { verify } : {}),
     });
   }
   if (!tasks.length) return null;

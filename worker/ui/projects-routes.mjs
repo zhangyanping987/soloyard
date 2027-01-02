@@ -58,7 +58,7 @@ async function moveProject(runner, port, { repo, from, to, tools = {}, keepWatch
   const [project] = exportProjects({ projects: [found] }).projects;
   const usable = usableClis(dstDoctor);
   const there = (dstCfg.projects ?? []).find(p => p.repo === repo);
-  const running = (srcStatus.activeRuns ?? []).filter(r => r.repo === repo).map(r => r.task);
+  const running = (srcStatus.activeRuns ?? []).filter(r => r.repo === repo).flatMap(r => (Array.isArray(r.tasks) && r.tasks.length ? r.tasks : [r.task]));
   const [preview] = previewTransfer([project], { existing: dstCfg.projects ?? [], usable });
   if (dryRun) {
     return { dryRun: true, from: source.name, to: target.name, running, project: preview, clis: (dstDoctor.clis ?? []).filter(c => usable.includes(c.name)).map(c => ({ name: c.name, displayName: c.displayName || c.name })) };
@@ -73,7 +73,7 @@ async function moveProject(runner, port, { repo, from, to, tools = {}, keepWatch
   const saved = await ask(target, '/api/config/project', { method: 'POST', body: { ...project, displayName: project.displayName ?? '', roles: [...kept, ...moved] } });
   if (saved.syncError) throw new Error(`已加到 ${target.name}，但它还读不到这个项目：${saved.syncError}。${source.name} 上的先没动，弄好后再搬一次`);
 
-  const now = (await ask(source, '/api/status')).activeRuns?.filter(r => r.repo === repo).map(r => r.task) ?? [];
+  const now = (await ask(source, '/api/status')).activeRuns?.filter(r => r.repo === repo).flatMap(r => (Array.isArray(r.tasks) && r.tasks.length ? r.tasks : [r.task])) ?? [];
   if (now.length) throw new Error(`已加到 ${target.name}；${source.name} 刚接了 #${now.join('、#')}，等做完后再点一次就行`);
   if (keepWatching) await ask(source, '/api/config/project', { method: 'POST', body: { ...project, displayName: project.displayName ?? '', roles: [] } });
   else await ask(source, `/api/config/project?repo=${encodeURIComponent(repo)}`, { method: 'DELETE' });

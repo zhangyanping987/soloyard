@@ -3,8 +3,11 @@ import { REVIEW_MODES, isGmRole } from '../lib/ai-review.mjs';
 import { explainGitError, gitExecAsync } from '../lib/git-engine.mjs';
 import { taskChanges } from '../lib/task-changes.mjs';
 import { matchesRole } from '../sources/markdown-plan.mjs';
-import { dispatchPlanTasksBatch, editPlanTask } from '../lib/tasks-cli.mjs';
+import { dispatchPlanTasksBatch, editPlanTask, reviewPlanTasksBatch } from '../lib/tasks-cli.mjs';
 import { listFleetProjects, nudgePeers } from './peers-routes.mjs';
+
+const VALID_REVIEW_VERDICTS = new Set(['accept', 'redo', 'answer', 'escalate', 'user']);
+const normRepoSlug = s => String(s ?? '').toLowerCase().replace(/^https?:\/\/(?:www\.)?github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
 
 const CHANGES_CACHE_MAX = 40;
 const CHANGES_TTL_ACTIVE_MS = 30_000;
@@ -20,7 +23,7 @@ function cacheSet(map, key, value, maxSize) {
   }
 }
 
-export async function handleTaskRoutes(req, res, url, route, { runner, dataDir, isWorkerNode, dispatchTaskFn, reviewTaskFn, editTaskFn = editPlanTask, sendJson, readJsonBody }) {
+export async function handleTaskRoutes(req, res, url, route, { runner, dataDir, isWorkerNode, dispatchTaskFn, reviewTaskFn, reviewTasksBatchFn = reviewPlanTasksBatch, editTaskFn = editPlanTask, sendJson, readJsonBody }) {
   const reply = (status, data) => { sendJson(res, status, data); return true; };
   if (route === '/api/tasks/review' && req.method === 'POST') {
     if (isWorkerNode) {
@@ -61,6 +64,66 @@ export async function handleTaskRoutes(req, res, url, route, { runner, dataDir, 
       return reply(200, out);
     } catch (err) {
       return reply(400, { error: err?.message ?? '验收失败' });
+    }
+  }
+
+  if (route === '/api/tasks/review-batch' && req.method === 'POST') {
+    if (isWorkerNode) {
+      return reply(403, { error: '这台是干活的电脑，请到主电脑上验收或打回' });
+    }
+    const body = await readJsonBody(req);
+    const repo = String(body?.repo ?? '').trim();
+    const rawReviews = Array.isArray(body?.reviews) ? body.reviews : [];
+    const reviewer = String(body?.reviewer ?? body?.dispatchedBy ?? '').trim();
+    if (!repo || rawReviews.length === 0) return reply(400, { error: '缺少仓库或批量验收列表' });
+    if (rawReviews.length > 50) return reply(400, { error: '单次最多批量验收 50 条任务' });
+    if (/^lead:/i.test(reviewer) && normRepoSlug(reviewer.slice(5).trim()) !== normRepoSlug(repo)) {
+      return reply(403, { error: '项目负责人只能验收自己仓库的任务' });
+    }
+    const reviews = [];
+    for (let i = 0; i < rawReviews.length; i += 1) {
+      const item = rawReviews[i] ?? {};
+      const id = Number(item.task ?? item.id);
+      const verdict = String(item.verdict ?? '').trim();
+      if (!Number.isInteger(id) || id <= 0) return reply(400, { error: `第 ${i + 1} 项缺少有效的任务号` });
+      if (!VALID_REVIEW_VERDICTS.has(verdict)) return reply(400, { error: `第 ${i + 1} 项的验收结论无效` });
+      reviews.push({
+        id,
+        verdict,
+        note: [
+          Array.isArray(item.selected) && item.selected.length ? `选用 ${item.selected.map(String).join('、')}` : '',
+          String(item.note ?? '').trim(),
+        ].filter(Boolean).join('；'),
+        ...(item.startNow === true ? { startNow: true } : {}),
+      });
+    }
+    const proj = (runner?.config?.projects ?? []).find(p => p.repo === repo);
+    try {
+      const out = await reviewTasksBatchFn({
+        repo,
+        url: proj?.url ?? runner?.codeUrl?.(repo) ?? null,
+        branch: String(body?.branch ?? proj?.branch ?? 'dev').trim() || 'dev',
+        reviews,
+        reviewer: reviewer || '用户',
+        sshKeyPath: proj?.sshKeyPath ?? null,
+        dataDir: runner?.dataDir ?? dataDir ?? null,
+      });
+      const source = String(req.headers['x-af-source'] || 'ui');
+      for (const r of out.results ?? []) {
+        if (r.skipped) continue;
+        runner?._writeAudit?.({
+          event: 'task_review',
+          source,
+          repo, task: r.id, title: r.title, verdict: r.verdict, reviewer: reviewer || '用户', ...(r.wasBlocked ? { wasBlocked: true } : {}),
+        });
+      }
+      if (out.appliedCount > 0) {
+        if (proj && runner?.evaluateRepo) runner.evaluateRepo(repo).catch(() => {});
+        nudgePeers(runner, repo).catch(() => {});
+      }
+      return reply(200, out);
+    } catch (err) {
+      return reply(400, { error: err?.message ?? '批量验收失败' });
     }
   }
 

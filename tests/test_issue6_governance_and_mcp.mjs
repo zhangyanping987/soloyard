@@ -275,8 +275,8 @@ test('Issue #6 P1/P2: worker guard, account loopback guard, forceRelease reason,
   }
 });
 
-test('MCP server exposes 22 tools, omits default branch in fleet_task_add, and guards fleet_roles against disabledClis', async () => {
-  assert.equal(MCP_TOOLS.length, 22);
+test('MCP server exposes 24 tools, omits default branch in fleet_task_add, and guards fleet_roles against disabledClis', async () => {
+  assert.equal(MCP_TOOLS.length, 24);
   const expectedNames = ['fleet_roles', 'fleet_cli_toggle', 'fleet_remove_project', 'fleet_signin_run', 'fleet_ops'];
   for (const n of expectedNames) assert.ok(MCP_TOOLS.some(t => t.name === n), `missing ${n}`);
 

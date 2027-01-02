@@ -47,7 +47,7 @@ window.FleetPlain = (() => {
   function noteLines(note, { roles = [], cliName = x => x, hideQuestion = false, now = new Date() } = {}) {
     return String(note ?? '').split('；').map(l => l.trim())
       // Who does it and what it waits for are shown beside the title.
-      .filter(l => l && !/^(?:\[review:[a-z+]+\]$|节点[:：]|占[:：]|由 \S+ 做$|等 [\d、,#\s]+(?:验收)?$)/.test(l) && !(hideQuestion && /^提问 \d{4}-/.test(l)))
+      .filter(l => l && !/^(?:\[review:[a-z+]+\]$|\[options:[^\]]+\]$|节点[:：]|占[:：]|由 \S+ 做$|等 [\d、,#\s]+(?:验收)?$)/.test(l) && !(hideQuestion && /^提问 \d{4}-/.test(l)))
       .map(l => l
         .replace(/(?:负责人|总经理) AI (?=[A-Za-z][\w-]*@)/g, '')
         .replace(STAMP, (_, d, t, h, m) => shortTime(`${d}T${t}:00${h}:${m}`, now))

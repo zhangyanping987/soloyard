@@ -38,7 +38,7 @@ export function mergeFleetTasks(nodes) {
     });
     if (['todo', 'running'].includes(pick.t.status)) {
       const own = all.find(({ n, t }) => n.online && t.status === 'running'
-        && (n.status?.activeRuns?.some(r => r.repo === t.repo && r.task === t.id)
+        && (n.status?.activeRuns?.some(r => r.repo === t.repo && (Number(r.task) === Number(t.id) || (Array.isArray(r.tasks) && r.tasks.includes(t.id))))
           // handed in, waiting to be merged or sent: until a later reading shows the claim is gone
           || (t.phase && t.claim?.pc === (n.status?.pc ?? n.name) && (pick.t.claim || (t.readAt ?? 0) >= (pick.t.readAt ?? 0)))));
       if (own) pick = own;

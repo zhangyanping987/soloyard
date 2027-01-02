@@ -30,6 +30,9 @@ document.getElementById('ntWay').onclick = e => {
 function goalRow(t, i) {
   const sentId = goal.sent.get(i);
   const waits = t.after.map(n => `第 ${n} 条`).join('、');
+  const chips = Array.isArray(t.workPaths) && t.workPaths.length
+    ? `<div class="meta" style="margin-top:4px;">${t.workPaths.map(p => `<span class="tag-chip">${esc(p)}</span>`).join('')}</div>`
+    : '';
   if (sentId) return `<div class="goal-row"><b>${i + 1}. ${esc(t.title)}</b> <span class="pill ok">已派 #${sentId}</span></div>`;
   return `<div class="goal-row" data-goal-row="${i}">
     <div class="goal-line">
@@ -39,6 +42,7 @@ function goalRow(t, i) {
         `<option value="${esc(r.id)}" ${r.id === t.role ? 'selected' : ''}>${esc(FleetPlain.roleName(r.id, [r]))}</option>`).join('')}</select>
     </div>
     <textarea class="gv-note" rows="2" aria-label="怎样算做好">${esc(t.note)}</textarea>
+    ${chips}
     ${waits ? `<div class="hint">等${esc(waits)}做完再开始</div>` : ''}
   </div>`;
 }
@@ -161,6 +165,7 @@ async function sendGoal() {
       note: t.note,
       dependsOn,
       afterIndices,
+      ...(Array.isArray(t.workPaths) && t.workPaths.length ? { workPaths: t.workPaths } : {}),
       idempotencyKey: `goal-${jobId}-${origIdx + 1}`,
     };
   });
@@ -200,7 +205,11 @@ async function sendGoal() {
       goal.state = 'sending';
       for (const [bi, { origIdx, t }] of picked.entries()) {
         const dependsOn = (t.after ?? []).map(n => goal.sent.get(Number(n) - 1)).filter(Boolean);
-        const out = await postJson('/api/tasks/add', { repo, title: t.title, assignee: t.role, note: t.note, dependsOn, idempotencyKey: `goal-${jobId}-${origIdx + 1}` });
+        const out = await postJson('/api/tasks/add', {
+          repo, title: t.title, assignee: t.role, note: t.note, dependsOn,
+          ...(Array.isArray(t.workPaths) && t.workPaths.length ? { workPaths: t.workPaths } : {}),
+          idempotencyKey: `goal-${jobId}-${origIdx + 1}`,
+        });
         goal.sent.set(origIdx, out.id);
         sentTasks.push({ id: out.id, repo, title: t.title, status: 'todo', assignee: t.role, doer: '', note: t.note, waits: dependsOn, sentAt: Date.now(), sending: false });
         void bi;

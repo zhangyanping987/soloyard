@@ -36,7 +36,7 @@ import { canReadCliInfo, cliInfoStale, loadCliInfo, readCliInfo, saveCliInfo } f
 import { effortLevelsOf, normalizeEffort, inspectModelSelection } from './lib/model-policy.mjs';
 import { trackBatchCompletion } from './lib/batch-report.mjs';
 import { detectConflicts } from './lib/conflict-guard.mjs';
-import { isGmRole, pickReviewTask, reviewSelectionRole } from './lib/ai-review.mjs';
+import { isGmRole, pickReviewTask, pickReviewTasks, reviewSelectionRole } from './lib/ai-review.mjs';
 import { listAiApps } from './lib/desktop-apps.mjs';
 import { pluginAllows, pluginOf, reloadPlugins } from './lib/plugins.mjs';
 import { pickDiagnosers, problemContext, runDiagnosis } from './lib/feedback.mjs';
@@ -91,7 +91,7 @@ import { parseStoreUrl, storeName } from './lib/code-link.mjs';
 import { CodeStore } from './lib/code-store.mjs';
 import { runTask } from './task-executor.mjs';
 import { closePrograms, inUseText, programsIn, sameProgram, stillRunning } from './lib/leftovers.mjs';
-import { runReview } from './review-executor.mjs';
+import { runReview, runReviewBatch } from './review-executor.mjs';
 import * as cliOps from './cli-ops.mjs';
 
 export { normalizeRepoSlug, parseJoinCommand, parsePeerPairingCode };
@@ -1051,7 +1051,13 @@ export class FleetRunner {
 
   // Show tasks this computer is working on as running even before their claim has been read back.
   _withLocalRuns(repo, tasks) {
-    const runs = new Map([...this.activeRuns.values()].filter(r => !repo || r.repo === repo).map(r => [`${r.repo}:${r.task}`, r]));
+    const runs = new Map();
+    for (const r of this.activeRuns.values()) {
+      if (repo && r.repo !== repo) continue;
+      for (const id of (Array.isArray(r.tasks) && r.tasks.length ? r.tasks : [r.task])) {
+        runs.set(`${r.repo}:${id}`, r);
+      }
+    }
     if (runs.size === 0) return tasks;
     return tasks.map(t => {
       const run = runs.get(`${t.repo}:${t.id}`);
@@ -1551,7 +1557,7 @@ export class FleetRunner {
             pc: this.config.pc,
             scheduleMode: this.config.schedulePolicy?.mode,
             filter: candidate => {
-              const alreadyRunning = [...this.activeRuns.values()].some(r => r.repo === project.repo && r.task === candidate.id);
+              const alreadyRunning = [...this.activeRuns.values()].some(r => r.repo === project.repo && (Number(r.task) === Number(candidate.id) || (Array.isArray(r.tasks) && r.tasks.includes(candidate.id))));
               if (alreadyRunning) return { ok: false, reason: 'already_running' };
               const elig = evaluateTaskEligibility({
                 role,
@@ -1746,10 +1752,15 @@ export class FleetRunner {
 
   _startReview(project, role, level, { parsed, source, mirrorPath }) {
     const key = t => `${project.repo}:${t.id}`;
-    const task = pickReviewTask(parsed.tasks ?? [], level, {
-      roleNames: [role.id, ...(role.aliases ?? [])],
-      skip: t => [...this.activeRuns.values()].some(r => r.repo === project.repo && r.task === t.id),
-    });
+    const roleNames = [role.id, ...(role.aliases ?? [])];
+    const skip = t => [...this.activeRuns.values()].some(r => r.repo === project.repo && (Number(r.task) === Number(t.id) || (Array.isArray(r.tasks) && r.tasks.includes(t.id))));
+    const reviewPolicy = { ...this.config.reviewPolicy, ...project.reviewPolicy };
+    const questionTask = pickReviewTask((parsed.tasks ?? []).filter(t => t.question), level, { roleNames, skip });
+    const batchCandidates = questionTask
+      ? []
+      : pickReviewTasks(parsed.tasks ?? [], level, { roleNames, skip, maxCount: reviewPolicy.batchMaxTasks ?? 8 });
+    const isBatch = !questionTask && batchCandidates.length >= 2 && reviewPolicy.batchReview !== false;
+    const task = questionTask ?? batchCandidates[0] ?? null;
     if (!task) {
       // The merge writes plan.md first and drops the worker's lease a moment later, without another signal.
       const soon = (parsed.tasks ?? []).some(t => t.status === 'review' && t.claim && String(t.doer).startsWith(`${t.claim.role}@`));
@@ -1763,7 +1774,7 @@ export class FleetRunner {
       return false;
     }
     const elig = evaluateTaskEligibility({
-      role: reviewSelectionRole(role, { ...this.config.reviewPolicy, ...project.reviewPolicy }),
+      role: reviewSelectionRole(role, reviewPolicy, level),
       task: { id: task.id, title: task.title },
       capabilities: this._availableCapabilities(),
       activeRuns: this.activeRuns,
@@ -1777,14 +1788,26 @@ export class FleetRunner {
     });
     if (!elig.ok) return false;
     const runId = `${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)}-${crypto.randomBytes(3).toString('hex')}`;
+    const coveredTasks = isBatch ? batchCandidates : [task];
     this.activeRuns.set(runId, {
-      runId, kind: 'review', repo: project.repo, task: task.id, role: role.id, pc: this.config.pc,
+      runId, kind: 'review', repo: project.repo, task: task.id,
+      ...(isBatch ? { tasks: coveredTasks.map(t => t.id) } : {}),
+      role: role.id, pc: this.config.pc,
       cli: elig.selected.adapter.name, model: '', effort: '',
-      title: `${task.question ? '回答' : '验收'} #${task.id}`, slots: elig.demand, startedAt: formatUtcIso(), kill: null,
+      title: isBatch
+        ? `批量验收 #${coveredTasks.map(t => t.id).join(', #')}`
+        : `${task.question ? '回答' : '验收'} #${task.id}`,
+      slots: elig.demand, startedAt: formatUtcIso(), kill: null,
     });
     let again = 1_000;
-    this._runReview(project, role, level, task, source, mirrorPath, elig.selected, runId)
-      .then(wait => { again = wait; this._reviewFails.delete(key(task)); })
+    const job = isBatch
+      ? this._runReviewBatch(project, role, level, coveredTasks, source, mirrorPath, elig.selected, runId)
+      : this._runReview(project, role, level, task, source, mirrorPath, elig.selected, runId);
+    job
+      .then(wait => {
+        again = wait;
+        if (!isBatch) this._reviewFails.delete(key(task));
+      })
       .catch(async err => {
         if (err?.code === 'WORKSPACE_IN_USE') {
           this._hold(err, project.repo, task.id);
@@ -1792,15 +1815,19 @@ export class FleetRunner {
           return;
         }
         if (err?.toolNotReady) {
-          this._writeAudit({ event: 'review_error', repo: project.repo, task: task.id, role: role.id, runId, error: err.message });
+          this._writeAudit({ event: 'review_error', repo: project.repo, task: task.id, ...(isBatch ? { tasks: coveredTasks.map(t => t.id) } : {}), role: role.id, runId, error: err.message });
           again = err.retryMs ? err.retryMs + 1_000 : 0;
           return;
         }
-        const n = (this._reviewFails.get(key(task)) ?? 0) + 1;
-        this._reviewFails.set(key(task), n);
+        let maxFails = 0;
+        for (const t of coveredTasks) {
+          const n = (this._reviewFails.get(key(t)) ?? 0) + 1;
+          this._reviewFails.set(key(t), n);
+          if (n > maxFails) maxFails = n;
+        }
         const error = explainGitError(err, { repo: project.repo, url: this._repoUrl(project) });
-        this._writeAudit({ event: 'review_error', repo: project.repo, task: task.id, role: role.id, runId, error });
-        again = n > 3 ? 0 : this.config.dispatchRetryMs ?? 30_000;
+        this._writeAudit({ event: 'review_error', repo: project.repo, task: task.id, ...(isBatch ? { tasks: coveredTasks.map(t => t.id) } : {}), role: role.id, runId, error });
+        again = maxFails > 3 ? 0 : this.config.dispatchRetryMs ?? 30_000;
       })
       .finally(async () => {
         await this._closeLeftovers(runId);
@@ -1907,7 +1934,7 @@ export class FleetRunner {
     const list = readJsonSafe(this._unreturnedFile(), []) ?? [];
     const done = [];
     for (const item of list.filter(x => x.repo === project.repo)) {
-      if ([...this.activeRuns.values()].some(r => r.repo === item.repo && r.task === item.task)) continue;
+      if ([...this.activeRuns.values()].some(r => r.repo === item.repo && (Number(r.task) === Number(item.task) || (Array.isArray(r.tasks) && r.tasks.includes(item.task))))) continue;
       try {
         // Only the very claim that was taken: anyone's newer one stays, and the note is dropped.
         const live = await readClaim(mirrorPath, item.task, { sshKeyPath: project.sshKeyPath });
@@ -1928,6 +1955,10 @@ export class FleetRunner {
   // Returns how long to wait before looking at the project again (0: the next signal will do).
   _runReview(...args) {
     return runReview(this, ...args);
+  }
+
+  _runReviewBatch(...args) {
+    return runReviewBatch(this, ...args);
   }
 
   // The run stays in activeRuns until its work is committed and pushed: before that, another task
@@ -1993,7 +2024,7 @@ export class FleetRunner {
           return { ...t, phase: 'quota_wait', quotaWait: qw };
         }
         if (t.claim?.handedIn && t.status === 'running') return { ...t, phase: 'merging' };
-        return t.claim?.pc === this.config.pc && t.status === 'running' && ![...this.activeRuns.values()].some(r => r.repo === t.repo && r.task === t.id)
+        return t.claim?.pc === this.config.pc && t.status === 'running' && ![...this.activeRuns.values()].some(r => r.repo === t.repo && (Number(r.task) === Number(t.id) || (Array.isArray(r.tasks) && r.tasks.includes(t.id))))
           ? { ...t, phase: unsent.has(`${t.repo}:${t.id}`) ? 'unsent' : 'merging' }
           : t;
       }),
@@ -2196,7 +2227,7 @@ export class FleetRunner {
     if (!raw) throw new Error('缺少要移除的仓库名');
     let target = raw;
     try { target = normalizeRepoSlug(raw); } catch { /* allow exact fallback */ }
-    const doing = [...this.activeRuns.values()].filter(r => r.repo === target).map(r => r.task);
+    const doing = [...this.activeRuns.values()].filter(r => r.repo === target).flatMap(r => (Array.isArray(r.tasks) && r.tasks.length ? r.tasks : [r.task]));
     if (doing.length) throw new Error(`正在做 #${doing.join('、#')}，等做完再移除`);
     if (!Array.isArray(this.config.projects)) this.config.projects = [];
     const roles = this.config.projects.filter(p => p.repo === target).flatMap(p => (p.roles ?? []).map(r => r.id));

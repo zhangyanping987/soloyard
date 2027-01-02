@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import readline from 'node:readline';
 import { REVIEW_MODES } from './lib/ai-review.mjs';
 import { signinInstalled } from './lib/signin.mjs';
-import { dispatchPlanTask } from './lib/tasks-cli.mjs';
+import { dispatchPlanTask, dispatchPlanTasksBatch } from './lib/tasks-cli.mjs';
 
 const PROTOCOL_VERSION = '2024-11-05';
 const PKG_VERSION = (() => {
@@ -153,7 +153,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'fleet_task_add',
-    description: 'Append a new structured task row to plan.md on the target branch (serialized per repo with rebase retry) and trigger resync. Intended for external MCP GM / Project Lead sessions on Hub or standalone nodes.',
+    description: 'Append a new structured task row to plan.md on the target branch (serialized per repo with rebase retry) and trigger resync. Prefer fleet_task_add_batch when dispatching 2+ tasks at once to save quota and round-trips.',
     inputSchema: {
       type: 'object',
       required: ['repo', 'title'],
@@ -181,8 +181,49 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'fleet_task_add_batch',
+    description: 'Append 1-50 structured tasks to plan.md in ONE Git commit and ONE MCP round-trip (supports afterIndices to chain dependencies inside the same batch). Preferred over calling fleet_task_add repeatedly.',
+    inputSchema: {
+      type: 'object',
+      required: ['repo', 'tasks'],
+      properties: {
+        repo: { type: 'string', description: 'Repository slug (owner/repo).' },
+        branch: { type: 'string', description: 'Optional target branch. Omit to use the project\'s configured branch.' },
+        dispatchedBy: { type: 'string', description: 'Cooperative caller identity: "gm" or "lead:<owner/repo>".' },
+        dryRun: { type: 'boolean', description: 'If true, preview without pushing.' },
+        tasks: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          items: {
+            type: 'object',
+            required: ['title'],
+            properties: {
+              title: { type: 'string', description: 'Short task title.' },
+              assignee: { type: 'string' },
+              note: { type: 'string' },
+              dependsOn: { type: 'array', items: { type: 'integer' } },
+              afterIndices: { type: 'array', items: { type: 'integer' }, description: '0-based indices of earlier tasks in this same batch to wait for.' },
+              reviewMode: { type: 'string', enum: REVIEW_MODES },
+              model: { type: 'string' },
+              modelCli: { type: 'string' },
+              effort: { type: 'string' },
+              workPaths: { type: 'array', items: { type: 'string' } },
+              dependsAccepted: { type: 'boolean' },
+              parallelGroup: { type: 'string' },
+              needs: { type: 'array', items: { type: 'string' } },
+              slots: { type: 'array', items: { type: 'string' } },
+              targetNode: { type: 'string' },
+              idempotencyKey: { type: 'string' },
+            },
+          },
+        },
+      },
+    },
+  },
+  {
     name: 'fleet_task_review',
-    description: 'Accept a finished task (verdict=accept) or send a finished/blocked task back to todo with a reason (verdict=redo). Project leads review their own repository; ask the user first when acceptance depends on their taste, money, or merging to main.',
+    description: 'Accept a finished task (verdict=accept) or send a finished/blocked task back to todo with a reason (verdict=redo). Prefer fleet_task_review_batch when reviewing 2+ tasks at once to save quota and round-trips.',
     inputSchema: {
       type: 'object',
       required: ['repo', 'task', 'verdict', 'reviewer'],
@@ -194,6 +235,34 @@ export const MCP_TOOLS = [
         selected: { type: 'array', items: { type: 'string' }, description: 'Pictures or files chosen from the delivered artifacts.' },
         reviewer: { type: 'string', description: 'Who reviewed it: "gm" or "lead:<owner/repo>".' },
         branch: { type: 'string', description: "Optional branch. Omit to use the project's configured branch." },
+      },
+    },
+  },
+  {
+    name: 'fleet_task_review_batch',
+    description: 'Batch accept, send back, answer, escalate, or mark user-review for 1-50 tasks in ONE Git commit and ONE MCP round-trip. Preferred over calling fleet_task_review repeatedly.',
+    inputSchema: {
+      type: 'object',
+      required: ['repo', 'reviews', 'reviewer'],
+      properties: {
+        repo: { type: 'string', description: 'Repository slug (owner/repo).' },
+        reviewer: { type: 'string', description: 'Who reviewed them: "gm" or "lead:<owner/repo>".' },
+        branch: { type: 'string', description: 'Optional branch. Omit to use the project\'s configured branch.' },
+        reviews: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          items: {
+            type: 'object',
+            required: ['task', 'verdict'],
+            properties: {
+              task: { type: 'integer', description: 'Numeric task ID.' },
+              verdict: { type: 'string', enum: ['accept', 'redo', 'answer', 'escalate', 'user'] },
+              note: { type: 'string' },
+              selected: { type: 'array', items: { type: 'string' } },
+            },
+          },
+        },
       },
     },
   },
@@ -382,6 +451,7 @@ export function createMcpHandler({
   baseUrl = process.env.AGENT_FLEET_URL || 'http://127.0.0.1:4310',
   token = process.env.AGENT_FLEET_TOKEN || '',
   dispatchTask = dispatchPlanTask,
+  dispatchTasksBatch = dispatchPlanTasksBatch,
 } = {}) {
   const root = String(baseUrl).replace(/\/+$/, '');
 
@@ -531,11 +601,49 @@ export function createMcpHandler({
         }
         return out;
       }
+      case 'fleet_task_add_batch': {
+        if (!args.repo || !Array.isArray(args.tasks) || args.tasks.length === 0) {
+          throw new Error('Missing required arguments: repo, tasks');
+        }
+        const payload = {
+          repo: String(args.repo),
+          ...(args.branch ? { branch: String(args.branch) } : {}),
+          ...(args.dispatchedBy ? { dispatchedBy: String(args.dispatchedBy) } : {}),
+          dryRun: Boolean(args.dryRun),
+          tasks: args.tasks,
+        };
+        if (dispatchTasksBatch === dispatchPlanTasksBatch) {
+          return await apiCall('local', '/api/tasks/add-batch', {
+            method: 'POST',
+            body: payload,
+            timeoutMs: 60_000,
+          });
+        }
+        const out = await dispatchTasksBatch(payload);
+        if (!args.dryRun) {
+          await apiCall('local', '/api/control/resync', { method: 'POST', timeoutMs: 30_000 }).catch(() => {});
+        }
+        return out;
+      }
       case 'fleet_task_review':
         return await apiCall('local', '/api/tasks/review', {
           method: 'POST',
           body: { repo: args.repo, task: args.task, verdict: args.verdict, note: args.note ?? '', selected: args.selected ?? [], reviewer: args.reviewer, ...(args.branch ? { branch: args.branch } : {}) },
           timeoutMs: 45_000,
+        });
+      case 'fleet_task_review_batch':
+        if (!args.repo || !Array.isArray(args.reviews) || args.reviews.length === 0 || !args.reviewer) {
+          throw new Error('Missing required arguments: repo, reviews, reviewer');
+        }
+        return await apiCall('local', '/api/tasks/review-batch', {
+          method: 'POST',
+          body: {
+            repo: String(args.repo),
+            reviewer: String(args.reviewer),
+            reviews: args.reviews,
+            ...(args.branch ? { branch: String(args.branch) } : {}),
+          },
+          timeoutMs: 60_000,
         });
       case 'fleet_task_edit':
         return await apiCall('local', '/api/tasks/edit', {

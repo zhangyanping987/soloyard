@@ -119,7 +119,11 @@ function render() {
       const disk = n.doctor?.environment?.freeDiskGb != null ? `剩 ${esc(n.doctor.environment.freeDiskGb)}GB` : '';
       const rtt = Number.isFinite(n.rttMs) ? `${n.rttMs}ms` : '';
       const paused = Boolean(n.status?.paused);
-      const doing = (n.status?.activeRuns ?? []).map(r => `${state.tasks.some(t => t.repo === r.repo && t.id === r.task && t.status === 'review') ? '在验收' : '正在做'} #${esc(r.task)}`).join('、') || (paused ? '不接新任务' : '空闲');
+      const doing = (n.status?.activeRuns ?? []).map(r => {
+        const ids = Array.isArray(r.tasks) && r.tasks.length ? r.tasks : [r.task];
+        const isRev = r.kind === 'review' || ids.some(id => state.tasks.some(t => t.repo === r.repo && t.id === id && t.status === 'review'));
+        return `${isRev ? '在验收' : '正在做'} #${ids.map(esc).join('、#')}`;
+      }).join('、') || (paused ? '不接新任务' : '空闲');
       const nodeClis = (n.doctor?.clis ?? []).filter(c => c.installed && !c.disabled);
       const lowDisk = Number(n.doctor?.environment?.freeDiskGb) < 15;
       const metaParts = [ver, disk, rtt].filter(Boolean).join(' · ');
@@ -484,7 +488,7 @@ function taskBelongsToNode(t) {
   if (!nodeProj) return false;
   const nodeRoles = nodeProj.roles ?? [];
   if (nodeRoles.length === 0) return true; // observe-only / commander node
-  if ((state.status?.activeRuns ?? []).some(r => r.repo === t.repo && Number(r.task) === Number(t.id))) return true;
+  if ((state.status?.activeRuns ?? []).some(r => r.repo === t.repo && (Number(r.task) === Number(t.id) || (Array.isArray(r.tasks) && r.tasks.includes(t.id))))) return true;
   if (t.targetPc) return String(t.targetPc).trim().toLowerCase() === pc;
   const parseAt = val => {
     const s = String(val ?? '').trim();

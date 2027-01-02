@@ -16,7 +16,7 @@ import { scanProtectedQuotaWaits } from '../lib/quota-dispatch.mjs';
 import { getAutoStartStatus, installAutoStart, uninstallAutoStart } from '../lib/platform.mjs';
 import { listRolePresets } from '../lib/roles.mjs';
 import { readJsonSafe } from '../lib/state.mjs';
-import { dispatchPlanTask, reviewPlanTask } from '../lib/tasks-cli.mjs';
+import { dispatchPlanTask, reviewPlanTask, reviewPlanTasksBatch } from '../lib/tasks-cli.mjs';
 import { decryptTunnelPayload, encryptTunnelPayload } from '../lib/tunnel-crypto.mjs';
 import { applyUpgrade, checkForUpdate, getRepoVersion } from '../lib/upgrade.mjs';
 import { countTasks } from '../lib/scheduler.mjs';
@@ -139,6 +139,7 @@ export function createUiServer({
   githubApi = null,
   dispatchTaskFn = dispatchPlanTask,
   reviewTaskFn = reviewPlanTask,
+  reviewTasksBatchFn = reviewPlanTasksBatch,
   verifyRepoFn = null, // ({ repo, branch }) => reason it cannot be used, or ''
   setupAgentFn = setupAgentIntegrations,
   requireAuthForAll = false,
@@ -708,7 +709,7 @@ export function createUiServer({
         return sendJson(res, 200, { ok: true, ...out });
       }
 
-      if (await handleTaskRoutes(req, res, url, route, { runner, dataDir, isWorkerNode, dispatchTaskFn, reviewTaskFn, sendJson, readJsonBody })) return;
+      if (await handleTaskRoutes(req, res, url, route, { runner, dataDir, isWorkerNode, dispatchTaskFn, reviewTaskFn, reviewTasksBatchFn, sendJson, readJsonBody })) return;
 
       if (route === '/api/agent-setup' && (req.method === 'GET' || req.method === 'POST')) {
         if (!loopback) {
