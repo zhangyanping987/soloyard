@@ -68,7 +68,7 @@ test('all 7 review modes and 8 independent settings work cleanly', () => {
   assert.equal(clean.reviewPolicy.secondaryReview.enabled, true);
   assert.equal(clean.reviewPolicy.onFailure, 'fallback_ai');
   assert.deepEqual(clean.schedulePolicy, { mode: 'sequential' });
-  assert.deepEqual(clean.reportPolicy, { autoBatchReport: true, alertOnlyActionable: false });
+  assert.deepEqual(clean.reportPolicy, { autoBatchReport: true, alertOnlyActionable: false, hasWebhook: false });
 });
 
 test('batch report builds JSON + Markdown, persists to disk, and serves via /api/reports/batch', async () => {

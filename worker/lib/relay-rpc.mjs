@@ -7,7 +7,7 @@ export async function relayRpc(runner, targetNode, secret, payload, timeoutMs = 
   const relayBase = deriveRelayBaseUrl(trig);
   const hubToken = trig.token ?? (trig.tokenEnv ? process.env[trig.tokenEnv] ?? '' : '');
   if (trig.mode !== 'bell-sse' || !relayBase || !hubToken) {
-    throw new Error('这台电脑还没连上云服务器，先在顶部的通知设置里连上');
+    throw new Error('这台电脑还没连上云服务器，先在「设置中心 → 通知与汇报」里连上');
   }
   const res = await fetch(`${relayBase}/rpc`, {
     method: 'POST',

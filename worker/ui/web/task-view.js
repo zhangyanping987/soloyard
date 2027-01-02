@@ -1050,7 +1050,19 @@ function withSentTasks(tasks) {
 
 function updateReviewOptions() {
   const mode = document.getElementById('ntReviewMode').value;
+  const repo = document.getElementById('ntRepo')?.value;
+  const proj = (state.localConfig?.projects ?? []).find(p => p.repo === repo);
+  const resolved = proj?.reviewPolicy?.defaultMode || state.localConfig?.reviewPolicy?.defaultMode || 'auto';
+  const names = {
+    auto: '边做边验',
+    'auto+batch': '边做边验＋二次验收',
+    manager: '总经理直接验收',
+    manual: '人工验收',
+    step: '逐项验收',
+    concentrated: '集中验收',
+  };
   const help = {
+    '': `当前默认：${names[resolved] ?? names.auto}（可在项目或设置中心调整）。`,
     auto: '交付后就能接着做下一项，AI 在后台验收。',
     manager: '直接交给总经理岗位，执行人不能自己验收。',
     manual: '任务交付后等你确认，不影响 AI 接手下一项。',
@@ -1100,11 +1112,7 @@ function openNewTaskModal() {
 }
 document.getElementById('btnNewTask').onclick = openNewTaskModal;
 function refreshNtReviewMode() {
-  const repo = document.getElementById('ntRepo')?.value;
-  const proj = (state.localConfig?.projects ?? []).find(p => p.repo === repo);
-  const rawDef = proj?.reviewPolicy?.defaultMode || state.localConfig?.reviewPolicy?.defaultMode || 'auto';
-  const defMode = rawDef === 'auto+batch' ? 'auto' : rawDef;
-  document.getElementById('ntReviewMode').value = defMode;
+  document.getElementById('ntReviewMode').value = '';
 }
 document.getElementById('ntAssignee').addEventListener('change', () => refreshNtModelTools());
 document.getElementById('ntRepo').onchange = () => { refreshNtRoles(); refreshNtModelTools(); refreshNtReviewMode(); updateReviewOptions(); };
@@ -1130,7 +1138,7 @@ document.getElementById('ntSubmit').onclick = async () => {
     title,
     assignee,
     note,
-    reviewMode,
+    ...(reviewMode ? { reviewMode } : {}),
     ...(picked.model || picked.effort ? { ...picked, modelCli: val('ntModelCli') } : {}),
     ...(val('ntWorkPaths') ? { workPaths: val('ntWorkPaths') } : {}),
     dependsOn: waits,

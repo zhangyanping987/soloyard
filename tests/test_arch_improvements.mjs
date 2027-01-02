@@ -17,6 +17,7 @@ import { toEnglish } from '../worker/lib/lang.mjs';
 import { scanRecoveryWorkspaces } from '../worker/lib/maintenance.mjs';
 import { buildAutoStartSpec, buildWindowsScheduledTaskPs, chooseBestWindowsDataDir, resolveLiveDbusAddress, WIN_TASK_NAME } from '../worker/lib/platform.mjs';
 import { getRepoVersion, readPackageVersion } from '../worker/lib/upgrade.mjs';
+import { detectWebhookKind, formatWebhookPayload, isBlockedIp, maskWebhookUrl, resolvePinnedWebhookAddress, sendWebhookNotification, validateWebhookUrl } from '../worker/lib/notify.mjs';
 import { dispatchPlanTask, dispatchPlanTasksBatch, editPlanTask } from '../worker/lib/tasks-cli.mjs';
 import { applyProjectUpsert } from '../worker/lib/config-store.mjs';
 import { probeQuota } from '../worker/lib/quota.mjs';
@@ -603,4 +604,153 @@ test('upgrade syntax checks run concurrently and relay tunnel gives long timeout
 
   const peersSrc = fs.readFileSync(new URL('../worker/ui/peers-routes.mjs', import.meta.url), 'utf8');
   assert.match(peersSrc, /subPath\.startsWith\('\/api\/control\/upgrade'\)\s*\?\s*120_000/);
+});
+
+test('notify webhook validates SSRF safely, formats payloads, masks secrets, and syncs setup.link <-> trigger.mode', async () => {
+  assert.throws(() => validateWebhookUrl('http://example.com/hook'), /https/);
+  assert.throws(() => validateWebhookUrl('https://user:pass@example.com/hook'), /不安全/);
+  assert.throws(() => validateWebhookUrl('https://169.254.169.254/latest/meta-data'), /不安全/);
+  assert.throws(() => validateWebhookUrl('https://10.0.0.5/hook'), /不安全/);
+  assert.throws(() => validateWebhookUrl('https://100.64.0.1/hook'), /不安全/);
+  assert.throws(() => validateWebhookUrl('https://127.0.0.1:4310/hook'), /不安全/);
+  assert.throws(() => validateWebhookUrl('https://[::ffff:127.0.0.1]/hook'), /不安全/);
+  assert.throws(() => validateWebhookUrl('https://[::ffff:7f00:1]/hook'), /不安全/);
+  assert.throws(() => validateWebhookUrl('https://[fd00::1]/hook'), /不安全/);
+  assert.throws(() => validateWebhookUrl('https://[fe80::1]/hook'), /不安全/);
+  assert.equal(isBlockedIp('::ffff:192.168.1.1'), true);
+  assert.equal(isBlockedIp('93.184.216.34'), false);
+  await assert.rejects(
+    () => resolvePinnedWebhookAddress('https://rebind.example.com/hook', { lookupFn: async () => [{ address: '10.0.0.1', family: 4 }] }),
+    /不安全/
+  );
+  assert.equal(validateWebhookUrl('https://open.feishu.cn/open-apis/bot/v2/hook/abc'), 'https://open.feishu.cn/open-apis/bot/v2/hook/abc');
+  assert.equal(detectWebhookKind('https://open.feishu.cn/open-apis/bot/v2/hook/abc'), 'feishu');
+  assert.equal(detectWebhookKind('https://oapi.dingtalk.com/robot/send?access_token=x'), 'dingtalk');
+  assert.equal(detectWebhookKind('https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=x'), 'wecom');
+  assert.equal(formatWebhookPayload('feishu', { level: 'bad', conclusion: 'boom', repo: 'o/r', task: 3 }).msg_type, 'text');
+  assert.equal(formatWebhookPayload('dingtalk', { level: 'warn', conclusion: 'hi' }).msgtype, 'text');
+  assert.deepEqual(maskWebhookUrl('https://open.feishu.cn/open-apis/bot/v2/hook/secret-token'), { hasWebhook: true, webhookHost: 'open.feishu.cn' });
+
+  // Redirects and HTTP-200 bot business errors are reported as failures; network errors are sanitized.
+  const redir = await sendWebhookNotification('http://127.0.0.1:9999/hook', { conclusion: 'test' }, {
+    allowLoopback: true,
+    fetchFn: async () => ({ ok: false, status: 302 }),
+  });
+  assert.equal(redir.ok, false);
+  assert.match(redir.error, /跳转/);
+
+  const feishuErr = await sendWebhookNotification('https://open.feishu.cn/open-apis/bot/v2/hook/tok', { conclusion: 'test' }, {
+    lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+    fetchFn: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 19001, msg: 'invalid' }) }),
+  });
+  assert.equal(feishuErr.ok, false);
+  assert.match(feishuErr.error, /19001/);
+
+  const dingErr = await sendWebhookNotification('https://oapi.dingtalk.com/robot/send?access_token=tok', { conclusion: 'test' }, {
+    lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+    fetchFn: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ errcode: 310000, errmsg: 'sign mismatch' }) }),
+  });
+  assert.equal(dingErr.ok, false);
+  assert.match(dingErr.error, /310000/);
+
+  const netErr = await sendWebhookNotification('https://open.feishu.cn/open-apis/bot/v2/hook/never-leak-tok', { conclusion: 'test' }, {
+    lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+    fetchFn: async () => { throw new Error('connect failed to https://open.feishu.cn/open-apis/bot/v2/hook/never-leak-tok'); },
+  });
+  assert.equal(netErr.ok, false);
+  assert.doesNotMatch(netErr.error, /never-leak-tok/);
+
+  // setup.link <-> trigger.mode bidirectional sync, pending relay preservation, conflict rejection, and masking
+  const pendingCfg = { pc: 'hub', projects: [], setup: { link: 'relay', merge: 'computer' }, trigger: { mode: 'direct', pollIntervalMs: 60_000 } };
+  applyRelayUpdate(pendingCfg, { pc: 'hub-renamed' });
+  assert.equal(pendingCfg.setup.link, 'relay', 'unrelated edit must preserve pending relay choice');
+  assert.throws(
+    () => applyRelayUpdate(pendingCfg, { mode: 'bell-sse', setup: { link: 'lan', merge: 'computer' } }),
+    /不一致/
+  );
+
+  const cfg = { pc: 'hub', projects: [], trigger: { mode: 'bell-sse', url: 'https://relay.example.com/bell/events', token: 'tok' } };
+  applyRelayUpdate(cfg, { setup: { link: 'lan', merge: 'computer' }, reportPolicy: { webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/secret-123' } });
+  assert.equal(cfg.trigger.mode, 'direct');
+  assert.deepEqual(cfg.setup, { link: 'lan', merge: 'computer' });
+  const sanitized = sanitizeWorkerConfig(cfg);
+  assert.equal(sanitized.reportPolicy.hasWebhook, true);
+  assert.equal(sanitized.reportPolicy.webhookHost, 'open.feishu.cn');
+  assert.equal(sanitized.reportPolicy.webhookUrl, undefined);
+  assert.doesNotMatch(JSON.stringify(sanitized), /secret-123/);
+
+  // Leaving webhookUrl undefined preserves it; clearWebhook removes it.
+  applyRelayUpdate(cfg, { reportPolicy: { autoBatchReport: false } });
+  assert.equal(cfg.reportPolicy.webhookUrl, 'https://open.feishu.cn/open-apis/bot/v2/hook/secret-123');
+  applyRelayUpdate(cfg, { reportPolicy: { clearWebhook: true } });
+  assert.equal(cfg.reportPolicy.webhookUrl, undefined);
+  assert.equal(sanitizeWorkerConfig(cfg).reportPolicy.hasWebhook, false);
+});
+
+test('POST /api/notify/test enforces loopback guard, rejects bad JSON, and delivers via pinned IP', async () => {
+  const prev = process.env.SOLOYARD_ALLOW_LOOPBACK_WEBHOOK;
+  process.env.SOLOYARD_ALLOW_LOOPBACK_WEBHOOK = '1';
+  let gotBody = null;
+  const hookSrv = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    gotBody = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+  await new Promise(r => hookSrv.listen(0, '127.0.0.1', r));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'af-notify-test-'));
+  const runner = new FleetRunner({ pc: 'hub', dataDir: tmp, projects: [], ui: { accessToken: 'tok-test' } }, { baseDir: tmp });
+  const ui = createUiServer({ runner, port: 0 });
+  const addr = await ui.listen();
+  try {
+    // Non-loopback request (simulated via X-Forwarded-For + Bearer auth) must be rejected with 403.
+    const remoteRes = await fetch(`http://127.0.0.1:${addr.port}/api/notify/test`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer tok-test',
+        'X-Forwarded-For': '203.0.113.9',
+      },
+      body: JSON.stringify({ webhookUrl: `http://127.0.0.1:${hookSrv.address().port}/hook` }),
+    });
+    assert.equal(remoteRes.status, 403);
+    assert.equal(gotBody, null);
+
+    // Malformed JSON body on loopback returns 400 and never sends a notification.
+    const badJsonRes = await fetch(`http://127.0.0.1:${addr.port}/api/notify/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{not-json',
+    });
+    assert.equal(badJsonRes.status, 400);
+    assert.equal(gotBody, null);
+
+    // Valid loopback request delivers through real pinned-IP HTTP transport.
+    const okRes = await fetch(`http://127.0.0.1:${addr.port}/api/notify/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ webhookUrl: `http://127.0.0.1:${hookSrv.address().port}/hook` }),
+    });
+    assert.equal(okRes.status, 200);
+    assert.equal(gotBody.event, 'test_notification');
+
+    // Direct handler invocation without loopback option must fail closed (403).
+    const { handleInsightRoutes } = await import('../worker/ui/insight-routes.mjs');
+    let deniedStatus = 0;
+    await handleInsightRoutes(
+      { method: 'POST', headers: {} },
+      { writeHead() {}, end() {} },
+      new URL('http://127.0.0.1/api/notify/test'),
+      '/api/notify/test',
+      { runner, port: addr.port, sendJson: (_r, s) => { deniedStatus = s; }, readJsonBody: async () => ({}) }
+    );
+    assert.equal(deniedStatus, 403);
+  } finally {
+    await ui.close();
+    hookSrv.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+    if (prev === undefined) delete process.env.SOLOYARD_ALLOW_LOOPBACK_WEBHOOK;
+    else process.env.SOLOYARD_ALLOW_LOOPBACK_WEBHOOK = prev;
+  }
 });

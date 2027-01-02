@@ -5,6 +5,7 @@ import { buildBatchReport, listBatchReports, saveBatchReport } from '../lib/batc
 import { sanitizeAutoDecision } from '../lib/auto-router.mjs';
 import { resolveEffectiveNodeRole } from '../lib/config-store.mjs';
 import { changeMemory, loadMemory, memoryCounts, readLocalMirrorMemory, saveMemoryChange, saveMemoryChangesBatch } from '../lib/memory.mjs';
+import { sendWebhookNotification } from '../lib/notify.mjs';
 import { buildRecords, filterRecords, readArchive, readRuns, summarize } from '../lib/stats.mjs';
 import { annotateTimings, deviceUsage } from '../lib/stats-timing.mjs';
 import { ask, nodeClient } from './projects-routes.mjs';
@@ -194,9 +195,32 @@ async function gather(runner, port, fresh) {
   return refreshGather(runner, port);
 }
 
-export async function handleInsightRoutes(req, res, url, route, { runner, port, sendJson, readJsonBody, loadFn = loadMemory, saveFn = saveMemoryChange, broadcast = null }) {
-  if (!route.startsWith('/api/stats') && !route.startsWith('/api/memory') && !route.startsWith('/api/reports') && !route.startsWith('/api/routing')) return false;
+export async function handleInsightRoutes(req, res, url, route, { loopback = false, runner, port, sendJson, readJsonBody, loadFn = loadMemory, saveFn = saveMemoryChange, broadcast = null }) {
+  if (!route.startsWith('/api/stats') && !route.startsWith('/api/memory') && !route.startsWith('/api/reports') && !route.startsWith('/api/routing') && route !== '/api/notify/test') return false;
   const reply = (status, obj) => { sendJson(res, status, obj); return true; };
+  if (route === '/api/notify/test' && req.method === 'POST') {
+    if (!loopback) return reply(403, { error: '测试推送只能在这台电脑上发起' });
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch {
+      return reply(400, { error: '请求参数格式不对' });
+    }
+    try {
+      const targetUrl = String(body?.webhookUrl ?? '').trim() || String(runner?.config?.reportPolicy?.webhookUrl ?? '').trim();
+      if (!targetUrl) return reply(400, { error: '先填写推送地址' });
+      const result = await sendWebhookNotification(targetUrl, {
+        level: 'info',
+        code: 'test_notification',
+        conclusion: `Soloyard 通知测试（${runner?.config?.pc || '本机'}）`,
+        action: '看到这条消息说明外部推送已连通',
+      }, { allowLoopback: process.env.SOLOYARD_ALLOW_LOOPBACK_WEBHOOK === '1' });
+      if (!result.ok) return reply(400, { error: result.error || '发送失败', ...result });
+      return reply(200, result);
+    } catch (err) {
+      return reply(400, { error: err?.message ?? '推送地址不对' });
+    }
+  }
   if (!runner?.dataDir) return reply(400, { error: '现在用不了' });
   try {
     if (route === '/api/routing/snapshots' && req.method === 'GET') {

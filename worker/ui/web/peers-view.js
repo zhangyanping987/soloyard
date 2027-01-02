@@ -1,8 +1,57 @@
 function updateRelayModeUi() {
-  const mode = document.querySelector('input[name="rmMode"]:checked')?.value || 'bell-sse';
-  document.getElementById('rcBell').classList.toggle('checked', mode === 'bell-sse');
-  document.getElementById('rcDirect').classList.toggle('checked', mode === 'direct');
-  document.getElementById('rmBellFields').style.display = mode === 'bell-sse' ? 'block' : 'none';
+  const link = document.querySelector('input[name="rmMode"]:checked')?.value || 'none';
+  document.getElementById('rcNone')?.classList.toggle('checked', link === 'none');
+  document.getElementById('rcLan')?.classList.toggle('checked', link === 'lan');
+  document.getElementById('rcBell')?.classList.toggle('checked', link === 'relay');
+  const bellEl = document.getElementById('rmBellFields');
+  if (bellEl) bellEl.style.display = link === 'relay' ? 'block' : 'none';
+  const lanEl = document.getElementById('rmLanFields');
+  if (lanEl) lanEl.style.display = link === 'lan' ? 'block' : 'none';
+}
+
+let rmRelayModalInitial = { link: 'none', hasRelayCreds: false };
+
+function recommendedSlotsForCurrentNode() {
+  const rec = Number(state.doctor?.environment?.recommendedSlots?.total);
+  if (Number.isFinite(rec) && rec >= 1) return Math.floor(rec);
+  const memGb = Number(state.doctor?.environment?.memGb ?? 0);
+  if (memGb >= 32) return 3;
+  if (memGb >= 16) return 2;
+  if (memGb > 0) return 1;
+  return 2;
+}
+
+function renderBrowserNotifyBox() {
+  const box = document.getElementById('rmBrowserNotifyBox');
+  if (!box) return;
+  if (typeof Notification === 'undefined' || !window.isSecureContext) {
+    box.innerHTML = '<span>桌面提醒：<b>当前浏览器环境不支持</b>（需 localhost 或 https）</span>';
+    return;
+  }
+  if (Notification.permission === 'granted') {
+    box.innerHTML = '<span>桌面提醒：<b style="color:var(--ok);">已开启</b></span><button type="button" class="sm" id="btnTestBrowserNotify">发测试提醒</button>';
+    document.getElementById('btnTestBrowserNotify')?.addEventListener('click', () => {
+      try {
+        const n = new Notification('Soloyard 桌面提醒已连通', { body: '有任务需要你处理时，会像这样弹出提醒。', tag: 'agent-fleet-test' });
+        n.onclick = () => { window.focus(); n.close(); };
+        showToast('已发送桌面测试提醒');
+      } catch (err) {
+        showToast(err?.message || '发送失败', 'warn');
+      }
+    });
+    return;
+  }
+  if (Notification.permission === 'denied') {
+    box.innerHTML = '<span>桌面提醒：<b style="color:var(--bad);">已被浏览器拦截</b>（请在地址栏左侧图标里允许通知）</span>';
+    return;
+  }
+  box.innerHTML = '<span>桌面提醒：<b>未开启</b></span><button type="button" class="sm" id="btnEnableBrowserNotify">开启桌面提醒</button>';
+  document.getElementById('btnEnableBrowserNotify')?.addEventListener('click', async () => {
+    try {
+      await Notification.requestPermission();
+      renderBrowserNotifyBox();
+    } catch { /* ignore */ }
+  });
 }
 
 const SETTINGS_TAB_ALIAS = {
@@ -31,6 +80,63 @@ document.getElementById('rmOpenPeersBtn')?.addEventListener('click', () => {
   document.getElementById('relayModal').close();
   openPeersModal();
 });
+document.getElementById('rmOpenLanPeersBtn')?.addEventListener('click', () => {
+  document.getElementById('relayModal').close();
+  openPeersModal();
+});
+document.getElementById('rmTransferSimpleBtn')?.addEventListener('click', () => {
+  document.getElementById('relayModal').close();
+  if (typeof openTransferModal === 'function') openTransferModal('move');
+});
+document.getElementById('rmAgentSimpleBtn')?.addEventListener('click', () => {
+  document.getElementById('relayModal').close();
+  if (typeof openAgentModal === 'function') openAgentModal();
+});
+document.getElementById('btnOpenBatchReports')?.addEventListener('click', () => {
+  document.getElementById('relayModal').close();
+  if (typeof openStatsModal === 'function') openStatsModal();
+  const scrollWhenReady = () => {
+    const target = document.getElementById('statReportList');
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return true;
+    }
+    return false;
+  };
+  if (scrollWhenReady()) return;
+  const host = document.getElementById('statsBody');
+  if (!host || typeof MutationObserver === 'undefined') return;
+  const obs = new MutationObserver(() => {
+    if (scrollWhenReady()) {
+      clearTimeout(stopTimer);
+      obs.disconnect();
+    }
+  });
+  const stopTimer = setTimeout(() => obs.disconnect(), 4000);
+  obs.observe(host, { childList: true, subtree: true });
+});
+document.getElementById('btnTestWebhook')?.addEventListener('click', async e => {
+  const btn = e.currentTarget;
+  showBoxError('rmError', '');
+  btn.disabled = true;
+  btn.textContent = '发送中...';
+  try {
+    const webhookUrl = document.getElementById('rmWebhookUrl')?.value.trim() || '';
+    const res = await fetchWithTimeout(apiUrl('/api/notify/test'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(webhookUrl ? { webhookUrl } : {}),
+    }, 15_000);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || '发送失败');
+    showToast(`测试通知已发送到 ${data.host || '外部地址'}`);
+  } catch (err) {
+    showBoxError('rmError', err.message || '发送失败');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '发送测试通知';
+  }
+});
 document.getElementById('rmOpenAddProjectBtn')?.addEventListener('click', () => {
   document.getElementById('relayModal').close();
   openProjectModal(null);
@@ -48,11 +154,17 @@ function openRelayModal(initialTab = 'devices') {
   if (badge) badge.textContent = `当前电脑：${nodeName(targetNode)}`;
   document.getElementById('rmJoinPaste').value = '';
   const tr = state.config?.trigger ?? { mode: 'direct', baseUrl: '', hasToken: false };
-  const mode = tr.mode === 'bell-sse' ? 'bell-sse' : 'direct';
-  document.querySelector(`input[name="rmMode"][value="${mode}"]`).checked = true;
+  const setupLink = state.config?.setup?.link;
+  const hasLan = Boolean(state.config?.peers?.length || state.config?.remoteAccess?.enabled);
+  const link = tr.mode === 'bell-sse' ? 'relay' : (setupLink === 'relay' || setupLink === 'lan' || setupLink === 'none' ? setupLink : (hasLan ? 'lan' : 'none'));
+  rmRelayModalInitial = { link, hasRelayCreds: tr.mode === 'bell-sse' || Boolean(tr.baseUrl && tr.hasToken) };
+  const radio = document.querySelector(`input[name="rmMode"][value="${link}"]`);
+  if (radio) radio.checked = true;
   document.getElementById('rmUrl').value = tr.baseUrl ?? '';
   document.getElementById('rmToken').value = '';
-  document.getElementById('rmTokenHint').textContent = tr.hasToken ? '已保存密钥，留空表示保持不变' : '从云服务器 setup-relay 输出里复制';
+  document.getElementById('rmTokenHint').textContent = tr.hasToken ? '已保存密钥，留空表示保持不变' : '在云服务器上添加电脑时会给出这串密钥';
+  const mergeEl = document.getElementById('rmSetupMerge');
+  if (mergeEl) mergeEl.value = state.config?.setup?.merge === 'github' ? 'github' : 'computer';
   document.getElementById('rmPc').value = state.config?.pc ?? state.status?.pc ?? '';
   const roleSel = document.getElementById('rmNodeRole');
   if (roleSel) {
@@ -60,6 +172,8 @@ function openRelayModal(initialTab = 'devices') {
     roleSel.disabled = targetNode !== 'local';
   }
   document.getElementById('rmSlots').value = state.config?.slots?.total ?? 2;
+  const slotsHint = document.getElementById('rmSlotsHint');
+  if (slotsHint) slotsHint.textContent = `按这台电脑配置建议 ${recommendedSlotsForCurrentNode()}`;
   const rg = state.config?.runGuard ?? {};
   document.getElementById('rmGuardRepeat').value = rg.maxRepeatErrors ?? 4;
   document.getElementById('rmGuardIdle').value = rg.idleMinutes ?? 25;
@@ -80,7 +194,28 @@ function openRelayModal(initialTab = 'devices') {
   }
   const rp = state.config?.reviewPolicy ?? {};
   const rmDefMode = document.getElementById('rmReviewDefaultMode');
-  if (rmDefMode) rmDefMode.value = rp.defaultMode ?? 'auto';
+  if (rmDefMode) {
+    rmDefMode.value = rp.defaultMode ?? 'auto';
+    rmDefMode.onchange = () => {
+      const m = rmDefMode.value;
+      const timingEl = document.getElementById('rmReviewTiming');
+      const secEl = document.getElementById('rmSecondaryEnabled');
+      if (m === 'auto') {
+        if (timingEl) timingEl.value = 'immediate';
+        if (secEl) secEl.checked = false;
+      } else if (m === 'auto+batch') {
+        if (timingEl) timingEl.value = 'immediate';
+        if (secEl) secEl.checked = true;
+      } else if (m === 'concentrated') {
+        if (timingEl) timingEl.value = 'batch_end';
+      } else if (m === 'manual') {
+        if (timingEl) timingEl.value = 'manual';
+        if (secEl) secEl.checked = false;
+      } else if (m === 'step' || m === 'manager') {
+        if (timingEl) timingEl.value = 'immediate';
+      }
+    };
+  }
   const rmReviewer = document.getElementById('rmReviewReviewer');
   if (rmReviewer) rmReviewer.value = rp.reviewer ?? 'lead';
   const rmRevCli = document.getElementById('rmReviewCli');
@@ -112,6 +247,20 @@ function openRelayModal(initialTab = 'devices') {
   if (rmAutoBatch) rmAutoBatch.checked = state.config?.reportPolicy?.autoBatchReport !== false;
   const rmAlertAct = document.getElementById('rmAlertOnlyActionable');
   if (rmAlertAct) rmAlertAct.checked = state.config?.reportPolicy?.alertOnlyActionable !== false;
+  const whInput = document.getElementById('rmWebhookUrl');
+  const whHint = document.getElementById('rmWebhookHint');
+  const whClear = document.getElementById('rmWebhookClear');
+  if (whInput) whInput.value = '';
+  if (whClear) whClear.checked = false;
+  if (whHint) {
+    const rpt = state.config?.reportPolicy ?? {};
+    whHint.textContent = rpt.hasWebhook
+      ? `已保存推送地址（${rpt.webhookHost || '外部 https'}），留空表示保持不变。`
+      : '只存在本机，不会回传到网页，仅支持 https 链接。';
+  }
+  const btnTestWh = document.getElementById('btnTestWebhook');
+  if (btnTestWh) btnTestWh.style.display = targetNode === 'local' ? 'inline-flex' : 'none';
+  renderBrowserNotifyBox();
   const rolesEl = document.getElementById('rmRolesOverview');
   if (rolesEl) {
     const projs = state.config?.projects ?? [];
@@ -283,7 +432,8 @@ function tryParseJoinPaste(raw) {
     else if (parts[j].startsWith('--pc=')) pc = parts[j].slice(5);
   }
   if (url && /^https?:\/\//i.test(url)) {
-    document.querySelector('input[name="rmMode"][value="bell-sse"]').checked = true;
+    const relayRadio = document.querySelector('input[name="rmMode"][value="relay"]');
+    if (relayRadio) relayRadio.checked = true;
     document.getElementById('rmUrl').value = url;
     if (token) document.getElementById('rmToken').value = token;
     if (pc) document.getElementById('rmPc').value = pc;
@@ -296,11 +446,11 @@ let fleetUpgradeCandidates = [];
 
 async function checkNodeUpgrade(nodeId) {
   try {
-    const res = await fetch(apiUrl('/api/control/upgrade', nodeId), {
+    const res = await fetchWithTimeout(apiUrl('/api/control/upgrade', nodeId), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ checkOnly: true }),
-    });
+    }, 20_000);
     const data = await res.json();
     if (!res.ok) return { ok: false, error: data?.error || '检查失败' };
     return { ok: true, data };
@@ -311,7 +461,7 @@ async function checkNodeUpgrade(nodeId) {
 
 async function isNodeBusyNow(nodeId) {
   try {
-    const r = await fetch(apiUrl('/api/status', nodeId), { cache: 'no-store' });
+    const r = await fetchWithTimeout(apiUrl('/api/status', nodeId), { cache: 'no-store' }, 8_000);
     if (r.ok) {
       const s = await r.json();
       return (s?.activeRuns ?? []).length > 0;
@@ -327,7 +477,7 @@ async function waitNodeBack(nodeId, prevStartedAt) {
   for (let i = 0; i < 15; i += 1) {
     await new Promise(r => setTimeout(r, 1000));
     try {
-      const r = await fetch(apiUrl('/healthz', nodeId), { cache: 'no-store' });
+      const r = await fetchWithTimeout(apiUrl('/healthz', nodeId), { cache: 'no-store' }, 5_000);
       if (!r.ok) continue;
       const h = await r.json().catch(() => ({}));
       if (!prevStartedAt || h.startedAt !== prevStartedAt) return true;
@@ -366,11 +516,11 @@ async function runNodesUpgrade(nodeIds, triggerBtn) {
       if (isFleetMode) setStatus(id, '<span class="pill">正在下载并自检...</span>');
       else body.innerHTML = '<div class="banner"><div>正在下载并自检...</div></div>';
       try {
-        const res = await fetch(apiUrl('/api/control/upgrade', id), {
+        const res = await fetchWithTimeout(apiUrl('/api/control/upgrade', id), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ checkOnly: false }),
-        }).then(async r => ({ ok: r.ok, data: await r.json() }));
+        }, 125_000).then(async r => ({ ok: r.ok, data: await r.json() }));
         if (!res.ok) {
           anyFailed = true;
           const errMsg = esc(res.data?.error || '更新失败');
@@ -391,10 +541,10 @@ async function runNodesUpgrade(nodeIds, triggerBtn) {
           else body.innerHTML = `<div class="banner ok"><div>代码已更新到 <b>${esc(nextVer)}</b>，正在干活，做完后手动重启生效</div></div>`;
           return;
         }
-        const prevHealth = await fetch(apiUrl('/healthz', id), { cache: 'no-store' }).then(r => r.json()).catch(() => null);
+        const prevHealth = await fetchWithTimeout(apiUrl('/healthz', id), { cache: 'no-store' }, 5_000).then(r => r.json()).catch(() => null);
         if (isFleetMode) setStatus(id, '<span class="pill">正在重启...</span>');
         else body.innerHTML = `<div class="banner ok"><div>已更新到 <b>${esc(nextVer)}</b>，正在重启...</div></div>`;
-        const rst = await fetch(apiUrl('/api/control/restart', id), { method: 'POST' })
+        const rst = await fetchWithTimeout(apiUrl('/api/control/restart', id), { method: 'POST' }, 20_000)
           .then(async r => ({ ok: r.ok, data: await r.json().catch(() => ({})) }))
           .catch(err => ({ ok: false, data: { error: err.message } }));
         if (!rst.ok) {
@@ -416,11 +566,11 @@ async function runNodesUpgrade(nodeIds, triggerBtn) {
       if (isFleetMode) setStatus('local', '<span class="pill">正在下载并自检...</span>');
       else body.innerHTML = '<div class="banner"><div>正在下载并自检...</div></div>';
       try {
-        const res = await fetch(apiUrl('/api/control/upgrade', 'local'), {
+        const res = await fetchWithTimeout(apiUrl('/api/control/upgrade', 'local'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ checkOnly: false }),
-        }).then(async r => ({ ok: r.ok, data: await r.json() }));
+        }, 125_000).then(async r => ({ ok: r.ok, data: await r.json() }));
         if (!res.ok) {
           anyFailed = true;
           const errMsg = esc(res.data?.error || '更新失败');
@@ -608,9 +758,9 @@ async function toggleAutoStart(enable, btn) {
 async function restartService({ reload = true, message = '正在重启，好了会自动刷新...', targetNode = state.activeNode } = {}) {
   const btn = document.getElementById('btnRestart');
   if (btn) btn.disabled = true;
-  const prevHealth = await fetch(apiUrl('/healthz', targetNode), { cache: 'no-store' }).then(r => r.json()).catch(() => null);
+  const prevHealth = await fetchWithTimeout(apiUrl('/healthz', targetNode), { cache: 'no-store' }, 5_000).then(r => r.json()).catch(() => null);
   const prevStartedAt = prevHealth?.startedAt ?? null;
-  const res = await fetch(apiUrl('/api/control/restart', targetNode), { method: 'POST' })
+  const res = await fetchWithTimeout(apiUrl('/api/control/restart', targetNode), { method: 'POST' }, 20_000)
     .then(async r => ({ ok: r.ok, data: await r.json() }))
     .catch(err => ({ ok: false, data: { error: err.message } }));
   if (!res.ok) {
@@ -623,7 +773,7 @@ async function restartService({ reload = true, message = '正在重启，好了�
   const timer = setInterval(async () => {
     tries += 1;
     try {
-      const data = await fetch(apiUrl('/healthz', targetNode), { cache: 'no-store' }).then(r => r.ok ? r.json() : null);
+      const data = await fetchWithTimeout(apiUrl('/healthz', targetNode), { cache: 'no-store' }, 5_000).then(r => r.ok ? r.json() : null);
       const isNewServer = data?.ok && (
         (prevStartedAt && data.startedAt && data.startedAt !== prevStartedAt) ||
         (!prevStartedAt && tries >= 4) ||
@@ -971,7 +1121,7 @@ async function renderPeersModal() {
     } else {
       raRelayBadge.className = 'pill';
       raRelayBadge.textContent = '没连云服务器';
-      raRelaySummary.textContent = '先在顶部的通知设置里连上云服务器，才能生成配对码。';
+      raRelaySummary.textContent = '先在「设置中心 → 通知与汇报」里选择云服务器通知并保存，才能生成配对码。';
       if (raRelayEnableBtn) raRelayEnableBtn.style.display = 'none';
       if (raRelayRotateBtn) raRelayRotateBtn.style.display = 'none';
       raRelayCodeBox.innerHTML = '';
@@ -1128,7 +1278,11 @@ document.getElementById('rmJoinPaste').addEventListener('paste', () => setTimeou
 
 document.getElementById('rmSave').onclick = async () => {
   showBoxError('rmError', '');
-  const mode = document.querySelector('input[name="rmMode"]:checked')?.value || 'bell-sse';
+  const linkMode = document.querySelector('input[name="rmMode"]:checked')?.value || 'none';
+  const mode = linkMode === 'relay' ? 'bell-sse' : 'direct';
+  const mergeMode = document.getElementById('rmSetupMerge')?.value === 'github' ? 'github' : 'computer';
+  const webhookRaw = document.getElementById('rmWebhookUrl')?.value.trim() || '';
+  const clearWebhook = Boolean(document.getElementById('rmWebhookClear')?.checked);
   const sharedCaches = {};
   const cachePairs = [
     ['PNPM_STORE_DIR', 'rmCachePnpm'],
@@ -1160,13 +1314,21 @@ document.getElementById('rmSave').onclick = async () => {
   const reservedRaw = document.getElementById('rmReservedClis')?.value ?? '';
   const resumeEl = document.getElementById('rmResumeCodex');
   const autoEl = document.getElementById('rmAutoRouting');
+  const rmUrlVal = document.getElementById('rmUrl').value.trim();
+  const rmTokVal = document.getElementById('rmToken').value.trim();
+  const rmJoinVal = linkMode === 'relay' ? document.getElementById('rmJoinPaste').value.trim() : '';
+  const keepPendingRelay = linkMode === 'relay'
+    && rmRelayModalInitial.link === 'relay'
+    && !rmRelayModalInitial.hasRelayCreds
+    && !rmUrlVal && !rmTokVal && !rmJoinVal
+    && !state.config?.trigger?.hasToken;
   const payload = {
-    mode,
-    url: document.getElementById('rmUrl').value.trim(),
-    token: document.getElementById('rmToken').value.trim(),
+    ...(keepPendingRelay ? {} : { mode }),
+    url: rmUrlVal,
+    token: rmTokVal,
     pc: document.getElementById('rmPc').value.trim(),
     slotsTotal: Number(document.getElementById('rmSlots').value || 2),
-    joinCommand: mode === 'bell-sse' ? document.getElementById('rmJoinPaste').value.trim() : '',
+    joinCommand: rmJoinVal,
     ...(realNode(state.activeNode) === 'local' ? { nodeRole: document.getElementById('rmNodeRole')?.value || 'auto' } : {}),
     modelProfiles: Object.keys(modelProfiles).length ? modelProfiles : null,
     quotaPolicy: {
@@ -1198,7 +1360,9 @@ document.getElementById('rmSave').onclick = async () => {
     reportPolicy: {
       autoBatchReport: Boolean(document.getElementById('rmAutoBatchReport')?.checked),
       alertOnlyActionable: Boolean(document.getElementById('rmAlertOnlyActionable')?.checked),
+      ...(clearWebhook ? { clearWebhook: true } : webhookRaw ? { webhookUrl: webhookRaw } : {}),
     },
+    setup: { link: linkMode, merge: mergeMode },
     runGuard: {
       maxRepeatErrors: Number(document.getElementById('rmGuardRepeat')?.value ?? 4),
       idleMinutes: Number(document.getElementById('rmGuardIdle')?.value ?? 25),
@@ -1217,23 +1381,24 @@ document.getElementById('rmSave').onclick = async () => {
   btn.disabled = true;
   btn.textContent = '保存中...';
   try {
-    const res = await fetch(apiUrl('/api/config/relay'), {
+    const res = await fetchWithTimeout(apiUrl('/api/config/relay'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
-    }).then(async r => ({ ok: r.ok, data: await r.json() }));
+    }, 30_000).then(async r => ({ ok: r.ok, data: await r.json() }));
     if (!res.ok) {
       showBoxError('rmError', res.data.error || '保存失败');
       return;
     }
-    const changed = (state.config?.trigger?.mode ?? 'direct') !== mode;
+    const prevLink = state.config?.setup?.link ?? ((state.config?.trigger?.mode ?? 'direct') === 'bell-sse' ? 'relay' : 'none');
+    const changed = prevLink !== linkMode;
     if (res.data?.config) {
       state.config = res.data.config;
       if (state.activeNode === 'local' || state.activeNode === 'ALL') state.localConfig = res.data.config;
     }
     document.getElementById('relayModal').close();
     render();
-    showToast(!changed ? '已保存' : mode === 'bell-sse' ? '已保存，正在连接云服务器' : '已改成自己定时看');
+    showToast(!changed ? '已保存' : linkMode === 'relay' ? '已保存，正在连接云服务器' : linkMode === 'lan' ? '已改成同局域网直连通知' : '已改成单机定时看');
     refresh();
   } catch (err) {
     showBoxError('rmError', err.message);

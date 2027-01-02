@@ -65,6 +65,7 @@ import {
   tryClaim,
 } from './lib/git-engine.mjs';
 import { runHooks } from './lib/hooks.mjs';
+import { sendWebhookNotification } from './lib/notify.mjs';
 import { MEMORY_FILE, memoryCounts, parseMemory } from './lib/memory.mjs';
 import { dirSizeBytes, expectedWorkspaceNames, runMaintenance } from './lib/maintenance.mjs';
 import { getFreeDiskGb, sandboxProblem, sanitizeEnv } from './lib/platform.mjs';
@@ -1417,6 +1418,25 @@ export class FleetRunner {
     setTimeout(() => this.evaluateRepo(repo).catch(() => {}), this.config.dispatchRetryMs ?? 30_000).unref?.();
   }
 
+  sendAlertWebhook(payload = {}) {
+    const url = this.config?.reportPolicy?.webhookUrl;
+    if (!url || this.dryRun) return;
+    if (payload.level === 'info' && this.config?.reportPolicy?.alertOnlyActionable !== false) return;
+    const key = `${payload.code ?? 'alert'}:${payload.repo ?? ''}:${payload.task ?? ''}`;
+    const now = Date.now();
+    this._webhookLastSent ??= new Map();
+    const cooldownMs = payload.code === 'disk_low' ? 60 * 60_000 : 10 * 60_000;
+    if (now - (this._webhookLastSent.get(key) ?? 0) < cooldownMs) return;
+    this._webhookLastSent.set(key, now);
+    sendWebhookNotification(url, payload).then(res => {
+      if (!res?.ok) {
+        this._writeAudit({ event: 'webhook_failed', code: payload.code ?? 'alert', host: res?.host ?? '', error: res?.error ?? '推送失败' });
+      }
+    }).catch(() => {
+      this._writeAudit({ event: 'webhook_failed', code: payload.code ?? 'alert', error: '推送失败' });
+    });
+  }
+
   async evaluateRepo(repoName = null, { queueIfBusy = true } = {}) {
     if (this._evaluating) {
       if (queueIfBusy) this._pendingEvalRepos.add(repoName ?? '*');
@@ -1432,7 +1452,9 @@ export class FleetRunner {
       // On hold no task is started, but the board still shows the current task list.
       const hold = this.paused ? 'paused' : diskLow ? 'disk_low' : sandboxProblem(this.config) ? 'sandbox_unavailable' : null;
       if (hold === 'disk_low') {
-        await runHooks(this.config.hooks, 'onAlert', { level: 'bad', code: 'disk_low', freeGb, minDisk }, { baseDir: this.baseDir });
+        const alertPayload = { level: 'bad', code: 'disk_low', conclusion: `本机磁盘只剩 ${freeGb}GB（安全线 ${minDisk}GB），已暂停领新任务`, freeGb, minDisk };
+        await runHooks(this.config.hooks, 'onAlert', alertPayload, { baseDir: this.baseDir });
+        this.sendAlertWebhook(alertPayload);
       }
       if (!hold) {
         const drained = await drainPushQueue(this.queueFile, { notNow: item => this.waitsForUnlock(item, this._repoUrl((this.config.projects ?? []).find(p => p.repo === item.repo) ?? { repo: String(item.repo ?? '') })) });
@@ -1657,11 +1679,13 @@ export class FleetRunner {
             this._writeAudit({ event: 'batch_report', repo, total: report.counts.total, done: doneCount });
             this._emit('batch_report', { repo, counts: report.counts, generatedAt: report.generatedAt });
             if (this.config.reportPolicy?.alertOnlyActionable !== false) continue;
-            runHooks(this.config.hooks, 'onAlert', {
+            const batchAlert = {
               level: 'info', code: 'batch_completed', repo,
               conclusion: `${repo} 本批 ${doneCount} 个任务全部完成，已生成统一汇报`,
-              action: '可在 AI 成绩单里查看并复制 Markdown 汇报',
-            }, { baseDir: this.baseDir }).catch(() => {});
+              action: '可在 AI 成绩单或设置中心的通知与汇报里查看',
+            };
+            runHooks(this.config.hooks, 'onAlert', batchAlert, { baseDir: this.baseDir }).catch(() => {});
+            this.sendAlertWebhook(batchAlert);
           } catch (err) {
             this._writeAudit({ event: 'batch_report_error', repo, error: err.message });
           }

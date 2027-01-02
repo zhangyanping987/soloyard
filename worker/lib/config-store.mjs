@@ -6,6 +6,7 @@ import { listTeamTemplates } from './team-templates.mjs';
 import { normalizeEffort, normalizeModelId, normalizeModelProfile } from './model-policy.mjs';
 import { listRolePresets } from './roles.mjs';
 import { resolveSharedCaches, SANDBOX_BACKENDS } from './platform.mjs';
+import { maskWebhookUrl, validateWebhookUrl } from './notify.mjs';
 import { normalizeResourceMap } from './scheduler.mjs';
 import { sanitizeSigninConfig } from './signin.mjs';
 
@@ -262,14 +263,27 @@ function sanitizeSchedulePolicy(policy = {}, { strict = false } = {}) {
   return out;
 }
 
-function sanitizeReportPolicy(policy = {}, { strict = false } = {}) {
+function sanitizeReportPolicy(policy = {}, { strict = false, prev = null } = {}) {
   if (!policy || typeof policy !== 'object' || Array.isArray(policy)) {
     if (strict) throw new Error('汇报策略格式不对');
     return {};
   }
   const out = {};
   if (policy.autoBatchReport !== undefined) out.autoBatchReport = Boolean(policy.autoBatchReport);
+  else if (prev?.autoBatchReport !== undefined) out.autoBatchReport = Boolean(prev.autoBatchReport);
   if (policy.alertOnlyActionable !== undefined) out.alertOnlyActionable = Boolean(policy.alertOnlyActionable);
+  else if (prev?.alertOnlyActionable !== undefined) out.alertOnlyActionable = Boolean(prev.alertOnlyActionable);
+  if (policy.clearWebhook === true || policy.webhookUrl === '' || policy.webhookUrl === null) {
+    // explicitly cleared
+  } else if (policy.webhookUrl !== undefined) {
+    if (strict) {
+      out.webhookUrl = validateWebhookUrl(policy.webhookUrl);
+    } else {
+      try { out.webhookUrl = validateWebhookUrl(policy.webhookUrl); } catch { /* ignore invalid on read */ }
+    }
+  } else if (prev?.webhookUrl) {
+    out.webhookUrl = prev.webhookUrl;
+  }
   return out;
 }
 
@@ -329,7 +343,13 @@ export function sanitizeWorkerConfig(config, configPath = null) {
     autoRouting: sanitizeAutoRouting(config?.autoRouting),
     ...(config?.reviewPolicy && typeof config.reviewPolicy === 'object' ? { reviewPolicy: sanitizeReviewPolicy(config.reviewPolicy) } : {}),
     ...(config?.schedulePolicy && typeof config.schedulePolicy === 'object' ? { schedulePolicy: sanitizeSchedulePolicy(config.schedulePolicy) } : {}),
-    ...(config?.reportPolicy && typeof config.reportPolicy === 'object' ? { reportPolicy: sanitizeReportPolicy(config.reportPolicy) } : {}),
+    ...(config?.reportPolicy && typeof config.reportPolicy === 'object' ? {
+      reportPolicy: (() => {
+        const rp = sanitizeReportPolicy(config.reportPolicy);
+        const { webhookUrl, ...rest } = rp;
+        return { ...rest, ...(webhookUrl ? maskWebhookUrl(webhookUrl) : { hasWebhook: false }) };
+      })(),
+    } : {}),
     trigger: {
       mode: tr.mode ?? 'direct',
       baseUrl: deriveRelayBaseUrl(tr),
@@ -805,7 +825,7 @@ export function applyRelayUpdate(config, {
     if (reportPolicy === null) {
       delete config.reportPolicy;
     } else {
-      const rpt = sanitizeReportPolicy(reportPolicy, { strict: true });
+      const rpt = sanitizeReportPolicy(reportPolicy, { strict: true, prev: config.reportPolicy });
       if (Object.keys(rpt).length) config.reportPolicy = rpt;
       else delete config.reportPolicy;
     }
@@ -829,6 +849,25 @@ export function applyRelayUpdate(config, {
       config.slots = { ...(config.slots ?? {}), total: Math.min(16, n) };
     }
   }
+
+  const explicitMode = Boolean(nextMode);
+  if (explicitMode && setup !== undefined && setup !== null) {
+    const wantRelay = nextMode === 'bell-sse';
+    const linkIsRelay = setup.link === 'relay';
+    if (wantRelay !== linkIsRelay) {
+      throw new Error('设置搭配和通知方式不一致，请重新选择');
+    }
+  }
+  // Keep setup.link and trigger.mode synchronized without overwriting pending relay setup on unrelated edits.
+  if (!explicitMode && setup !== undefined && setup !== null) {
+    if (setup.link === 'none' || setup.link === 'lan') {
+      nextMode = 'direct';
+    } else if (setup.link === 'relay') {
+      const hasBase = Boolean(nextUrl || deriveRelayBaseUrl(config.trigger));
+      const hasTok = Boolean(nextToken || config.trigger?.token);
+      if (hasBase && hasTok) nextMode = 'bell-sse';
+    }
+  }
   if (!nextMode) nextMode = nextUrl ? 'bell-sse' : (config.trigger?.mode ?? 'direct');
 
   if (nextMode === 'bell-sse') {
@@ -848,11 +887,18 @@ export function applyRelayUpdate(config, {
       debounceMs: Number(config.trigger?.debounceMs ?? 30_000),
       degradeAfterMs: Number(config.trigger?.degradeAfterMs ?? 300_000),
     };
+    if (config.setup && setup === undefined && explicitMode) {
+      config.setup = { ...config.setup, link: 'relay' };
+    }
   } else if (nextMode === 'direct') {
     config.trigger = {
       mode: 'direct',
       pollIntervalMs: Number(pollIntervalMs ?? config.trigger?.pollIntervalMs ?? 60_000),
     };
+    if (config.setup?.link === 'relay' && setup === undefined && explicitMode) {
+      const hasLan = Boolean(config.ui?.peers?.length || config.peers?.length || config.ui?.remoteAccess?.enabled);
+      config.setup = { ...config.setup, link: hasLan ? 'lan' : 'none' };
+    }
   } else {
     throw new Error(`不支持的触发模式：${nextMode}`);
   }

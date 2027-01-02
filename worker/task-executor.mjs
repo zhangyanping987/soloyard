@@ -1167,14 +1167,18 @@ export async function runTask(runner, project, role, task, mirrorPath, source, {
       finishQuotaWait(runner.dataDir, quotaWait);
     }
     const answerable = (project.roles ?? []).some(r => isLeadRole(r) || isGmRole(r));
-    if (status !== 'asked' || !answerable) await runHooks(runner.config.hooks, 'onAlert', {
-      level: status === 'asked' ? 'warn' : 'bad',
-      code: status,
-      repo: project.repo,
-      task: task.id,
-      conclusion: status === 'asked' ? `任务 #${task.id} 有事要你定` : errClass.conclusion ?? status,
-      action: status === 'asked' ? question.text : errClass.action ?? '检查本机运行环境',
-    }, { baseDir: runner.baseDir });
+    if (status !== 'asked' || !answerable) {
+      const alertPayload = {
+        level: status === 'asked' ? 'warn' : 'bad',
+        code: status,
+        repo: project.repo,
+        task: task.id,
+        conclusion: status === 'asked' ? `任务 #${task.id} 有事要你定` : errClass.conclusion ?? status,
+        action: status === 'asked' ? question.text : errClass.action ?? '检查本机运行环境',
+      };
+      await runHooks(runner.config.hooks, 'onAlert', alertPayload, { baseDir: runner.baseDir });
+      runner.sendAlertWebhook?.(alertPayload);
+    }
   } else {
     writeJsonAtomic(path.join(workspaceDir, ENVELOPE_FILENAME), envelope);
     commitWork();

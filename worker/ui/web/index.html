@@ -192,9 +192,12 @@
         <label for="pmReviewMode">项目默认验收方式</label>
         <select id="pmReviewMode">
           <option value="">跟随全局默认</option>
-          <option value="auto">负责人先验，拿不准交总经理</option>
+          <option value="auto">边做边验（负责人初验，拿不准交总经理）</option>
+          <option value="auto+batch">边做边验＋二次验收</option>
           <option value="manager">总经理直接验收</option>
-          <option value="manual">由我验收</option>
+          <option value="manual">人工验收</option>
+          <option value="step">逐项验收</option>
+          <option value="concentrated">集中验收</option>
         </select>
       </div>
       <div class="field" style="margin:0;">
@@ -323,7 +326,7 @@
                 <option value="auto">自动判断（推荐）</option>
                 <option value="standalone">单机模式</option>
                 <option value="hub">主电脑（派任务/看全局）</option>
-                <option value="worker">分电脑（只干活）</option>
+                <option value="worker">干活的电脑</option>
               </select>
             </div>
           </div>
@@ -340,7 +343,9 @@
           <h4>多设备连接</h4>
           <div class="settings-actions">
             <button type="button" id="rmOpenPeersBtn">管理已连接电脑与配对码</button>
-            <a href="/guide#mode" style="text-decoration:none;"><button type="button">换一种搭配（怎么通知、谁合并）</button></a>
+            <button type="button" id="rmTransferSimpleBtn">搬项目、导入导出</button>
+            <button type="button" id="rmAgentSimpleBtn">让外部 AI 来操作</button>
+            <a href="/guide#mode" style="text-decoration:none;"><button type="button">打开搭配向导</button></a>
           </div>
         </div>
       </div>
@@ -355,14 +360,14 @@
         <div class="settings-section detail-only">
           <h4>额度优先级策略</h4>
           <div class="field" style="margin:0;">
-            <label class="check-line"><input type="checkbox" id="rmPreferExpiring" /> 优先使用即将到期的额度</label>
+            <label class="check-line"><input type="checkbox" id="rmPreferExpiring" /> 优先使用即将到期的额度（默认：关）</label>
           </div>
           <div class="field" style="margin:0;">
-            <label class="check-line"><input type="checkbox" id="rmResumeCodex" /> 额度恢复后续接 Codex 任务</label>
+            <label class="check-line"><input type="checkbox" id="rmResumeCodex" /> 额度恢复后续接 Codex 任务（默认：关）</label>
             <div class="hint">额度恢复后自动续接原会话与工作区</div>
           </div>
           <div class="field" style="margin:0;">
-            <label class="check-line"><input type="checkbox" id="rmAutoRouting" /> Auto 智能路由</label>
+            <label class="check-line"><input type="checkbox" id="rmAutoRouting" /> Auto 智能路由（默认：关）</label>
             <div class="hint">仅选 auto 时生效，不覆盖手动指定的模型</div>
           </div>
           <div class="field" style="margin:0;">
@@ -403,7 +408,7 @@
             <div class="field" style="margin:0;">
               <label for="rmSlots">最多同时做几个任务</label>
               <input id="rmSlots" type="number" min="1" max="16" value="2" />
-              <div class="hint">建议 2</div>
+              <div class="hint" id="rmSlotsHint">按电脑配置自动建议</div>
             </div>
             <div class="field" style="margin:0;">
               <label for="rmScheduleMode">默认执行策略</label>
@@ -468,8 +473,8 @@
             <div class="field" style="margin:0;">
               <label for="rmReviewDefaultMode">默认验收方式</label>
               <select id="rmReviewDefaultMode">
-                <option value="auto">边做边验（负责人初验，拿不准交总经理）</option>
-                <option value="auto+batch">边做边验＋二次验收（推荐）</option>
+                <option value="auto">边做边验（默认，负责人初验，拿不准交总经理）</option>
+                <option value="auto+batch">边做边验＋二次验收（适合重要项目）</option>
                 <option value="manager">总经理直接验收</option>
                 <option value="manual">人工验收</option>
                 <option value="step">逐项验收（通过后再继续）</option>
@@ -511,15 +516,15 @@
             </div>
           </div>
           <div class="settings-grid" style="margin-top:4px;">
-            <label class="check-line"><input type="checkbox" id="rmReviewAutoRework" checked /> 开启自动返工</label>
-            <label class="check-line"><input type="checkbox" id="rmReviewFallbackCooldown" /> 主验收 AI 限额/冷却时自动切备用 AI</label>
+            <label class="check-line"><input type="checkbox" id="rmReviewAutoRework" checked /> 开启自动返工（默认：开）</label>
+            <label class="check-line"><input type="checkbox" id="rmReviewFallbackCooldown" /> 主验收 AI 限额/冷却时自动切备用 AI（默认：关）</label>
             <div class="field" style="margin:0;">
               <label for="rmReviewMaxRework">自动返工上限（次，超过后升级）</label>
               <input id="rmReviewMaxRework" type="number" min="0" max="10" value="2" />
             </div>
           </div>
           <div class="settings-grid" style="margin-top:4px;">
-            <label class="check-line"><input type="checkbox" id="rmSecondaryEnabled" /> 开启二次验收</label>
+            <label class="check-line"><input type="checkbox" id="rmSecondaryEnabled" /> 开启二次验收（默认：关）</label>
             <div class="field" style="margin:0;">
               <label for="rmSecondaryReviewer">二次复核人</label>
               <select id="rmSecondaryReviewer">
@@ -549,23 +554,33 @@
       <!-- 6. 通知与汇报 -->
       <div class="settings-pane" data-settings-pane="notify">
         <div class="settings-section">
-          <h4>云通知连接</h4>
-          <div class="field" style="margin:0;">
-            <label for="rmJoinPaste">粘贴接入指令（自动填好下面几项）</label>
-            <input id="rmJoinPaste" placeholder="粘贴整行 soloyard join https://... token --pc 名字" />
-            <div class="hint">在云服务器上加电脑时会给出这一整行。</div>
-          </div>
-          <div class="radio-cards" style="margin:0;">
+          <h4>任务同步与合并方式</h4>
+          <div class="radio-cards" style="margin:0;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));">
+            <label class="radio-card" id="rcNone">
+              <input type="radio" name="rmMode" value="none" />
+              <span><b>单机定时看</b><br/><span class="hint">不用服务器，每分钟检查一次改动</span></span>
+            </label>
+            <label class="radio-card" id="rcLan">
+              <input type="radio" name="rmMode" value="lan" />
+              <span><b>同局域网直连通知</b><br/><span class="hint">同一网络里主电脑直接通知，免费</span></span>
+            </label>
             <label class="radio-card" id="rcBell">
-              <input type="radio" name="rmMode" value="bell-sse" />
-              <span><b>云服务器通知</b><br/><span class="hint">有新任务几秒内知道，多台电脑选这个</span></span>
-            </label>
-            <label class="radio-card" id="rcDirect">
-              <input type="radio" name="rmMode" value="direct" />
-              <span><b>自己定时看</b><br/><span class="hint">不用服务器，每分钟看一次有没有新改动</span></span>
+              <input type="radio" name="rmMode" value="relay" />
+              <span><b>云服务器通知</b><br/><span class="hint">跨网几秒内知道，内容全程加密</span></span>
             </label>
           </div>
-          <div id="rmBellFields">
+          <div id="rmLanFields" style="display:none;margin-top:8px;">
+            <div class="banner">
+              <div>保存后会切到同局域网直连（不使用云服务器）。请确保各电脑在同一网络并开启局域网连接。</div>
+              <button type="button" class="sm" id="rmOpenLanPeersBtn">去电脑管理开启局域网连接</button>
+            </div>
+          </div>
+          <div id="rmBellFields" style="margin-top:8px;">
+            <div class="field" style="margin:0 0 8px;">
+              <label for="rmJoinPaste">粘贴接入指令（自动填好下面几项）</label>
+              <input id="rmJoinPaste" placeholder="粘贴整行 soloyard join https://... token --pc 名字" />
+              <div class="hint">在云服务器上加电脑时会给出这一整行。</div>
+            </div>
             <div class="field">
               <label for="rmUrl">云服务器地址</label>
               <input id="rmUrl" placeholder="例如 https://relay.example.com/bell" />
@@ -576,12 +591,30 @@
               <div class="hint" id="rmTokenHint"></div>
             </div>
           </div>
+          <div class="field" style="margin:8px 0 0;max-width:340px;">
+            <label for="rmSetupMerge">新项目默认合并方式</label>
+            <select id="rmSetupMerge">
+              <option value="computer">主电脑测试并合并（免费，默认）</option>
+              <option value="github">GitHub 测试并合并（会用免费额度）</option>
+            </select>
+          </div>
         </div>
         <div class="settings-section">
-          <h4>自动汇报与提醒</h4>
-          <label class="check-line"><input type="checkbox" id="rmAutoBatchReport" checked /> 整批任务完成后自动生成统一汇报</label>
-          <label class="check-line"><input type="checkbox" id="rmAlertOnlyActionable" checked /> 仅在需要人工处理或出现异常时提醒我</label>
-          <div class="settings-actions">
+          <h4>给你的提醒与汇报</h4>
+          <div id="rmBrowserNotifyBox" class="hint" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;"></div>
+          <label class="check-line"><input type="checkbox" id="rmAutoBatchReport" checked /> 整批任务完成后自动生成统一汇报（默认：开）</label>
+          <label class="check-line"><input type="checkbox" id="rmAlertOnlyActionable" checked /> 仅在需要人工处理或出现异常时发提醒（默认：开）</label>
+          <div class="field" style="margin:8px 0 0;">
+            <label for="rmWebhookUrl">外部推送 Webhook（可选，支持飞书 / 钉钉 / 企业微信 / 通用 JSON）</label>
+            <input id="rmWebhookUrl" type="password" autocomplete="new-password" placeholder="https://..." />
+            <div class="hint" id="rmWebhookHint">只存在本机，不会回传到网页，仅支持 https 链接。</div>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px;">
+              <label class="check-line" style="margin:0;"><input type="checkbox" id="rmWebhookClear" /> 清除已保存的推送地址</label>
+              <button type="button" class="sm" id="btnTestWebhook">发送测试通知</button>
+            </div>
+          </div>
+          <div class="settings-actions" style="margin-top:8px;">
+            <button type="button" id="btnOpenBatchReports">查看统一汇报</button>
             <button type="button" id="btnFeedback">问题反馈</button>
           </div>
         </div>
@@ -913,6 +946,7 @@
   <div class="field detail-only">
     <label for="ntReviewMode">验收方式</label>
     <select id="ntReviewMode" aria-describedby="ntReviewHelp">
+      <option value="">跟随项目/全局默认</option>
       <option value="auto">边做边验（负责人初验，拿不准交总经理）</option>
       <option value="manager">总经理直接验收</option>
       <option value="manual">人工验收</option>

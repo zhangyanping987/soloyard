@@ -611,7 +611,7 @@
       ${mergingNow() ? `<p class="guide-sub">现在的项目实际由它测试合并：<b>${esc(mergingNow())}</b></p>` : ''}
       ${many ? `<h3 style="margin:14px 0 8px;">现在这台电脑是</h3>
       <div class="wiz-modes two">${card('wiz-mode', 'hub', activeMode === 'hub', '主电脑', '在这里派任务、看所有电脑的进度，也可以自己干活。')}${card('wiz-mode', 'worker', activeMode === 'worker', '干活的电脑', '由主电脑派任务，这台上的 AI 自动接活。')}</div>` : ''}
-      ${onRelay ? '<div class="wiz-banner warn">这台电脑已经连着云服务器，会继续用它收通知。</div>' : ''}`;
+      ${onRelay ? '<div class="wiz-banner warn">保存后会断开当前云服务器通知，改为本地定时或局域网直连。</div>' : ''}`;
     const pick = (setup, mode) => {
       wiz.setup = setup;
       wiz.mode = mode;

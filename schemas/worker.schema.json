@@ -73,7 +73,8 @@
       "type": "object",
       "properties": {
         "autoBatchReport": { "type": "boolean", "default": true },
-        "alertOnlyActionable": { "type": "boolean", "default": true }
+        "alertOnlyActionable": { "type": "boolean", "default": true },
+        "webhookUrl": { "type": "string", "description": "Optional https:// webhook URL (Feishu / DingTalk / WeCom / generic JSON) for alert notifications. Never exposed to the UI." }
       }
     },
     "permissionModes": {

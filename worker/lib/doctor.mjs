@@ -18,7 +18,7 @@ import { assertCliEnabled } from './config-store.mjs';
 import { appsWithoutCli, formatRecommended, listAiApps, recommendClis } from './desktop-apps.mjs';
 import { listPlugins, pluginAllows } from './plugins.mjs';
 import { scanRecoveryWorkspaces } from './maintenance.mjs';
-import { detectHardware, findBinary, getSandboxCapability, sanitizeEnv, spawnProcess, wrapSandbox, removeTempDir } from './platform.mjs';
+import { detectHardware, findBinary, getSandboxCapability, recommendSlotsForHardware, sanitizeEnv, spawnProcess, wrapSandbox, removeTempDir } from './platform.mjs';
 import { readJsonSafe, writeJsonAtomic } from './state.mjs';
 
 function smokeCachePath(dataDir) {
@@ -383,6 +383,7 @@ export async function runDoctor(config = {}, { smoke = false, baseDir = process.
     checkedAt: new Date().toISOString(),
     environment: {
       ...hw,
+      recommendedSlots: recommendSlotsForHardware(hw),
       git: gitBin,
       gh: ghBin,
       gitLfs: findBinary('git-lfs'),

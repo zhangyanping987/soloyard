@@ -229,9 +229,11 @@ export async function runReview(runner, project, role, level, task, source, mirr
     }).catch(err => runner._writeAudit({ event: 'memory_skipped', repo: project.repo, task: task.id, error: err?.message ?? '' }));
   }
   if (decision.verdict === 'user') {
-    await runHooks(runner.config.hooks, 'onAlert', {
+    const alertPayload = {
       level: 'warn', code: 'review_needs_user', repo: project.repo, task: task.id, conclusion: `任务 #${task.id} 要你定`, action: decision.note,
-    }, { baseDir: runner.baseDir });
+    };
+    await runHooks(runner.config.hooks, 'onAlert', alertPayload, { baseDir: runner.baseDir });
+    runner.sendAlertWebhook?.(alertPayload);
   }
   return 1_000;
 }

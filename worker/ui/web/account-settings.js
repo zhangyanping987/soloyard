@@ -18,11 +18,11 @@ async function fillQuota(cli, accountId, nodeId = 'local', after = () => {}) {
     placeholder: '例如 66% 或 1886.72',
     okText: '保存',
     submit: async text => {
-      const res = await fetch(apiUrl('/api/accounts/quota', nodeId), {
+      const res = await fetchWithTimeout(apiUrl('/api/accounts/quota', nodeId), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ cli, accountId, value: text }),
-      });
+      }, 20_000);
       if (res.status === 404) throw new Error('那台电脑的版本旧，先更新再填');
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || '没保存成功');

@@ -375,10 +375,12 @@ async function openProjectModal(repoToEdit = null, nodeId = null) {
   document.getElementById('pmSetup').value = (proj?.setupCommand ?? []).map(a => (/\s/.test(a) ? `"${a}"` : a)).join(' ');
   const globalRp = state.config?.reviewPolicy ?? state.localConfig?.reviewPolicy ?? {};
   const modeNames = {
-    auto: '负责人先验，拿不准交总经理',
-    'auto+batch': '负责人先验，拿不准交总经理',
+    auto: '边做边验（负责人初验，拿不准交总经理）',
+    'auto+batch': '边做边验＋二次验收',
     manager: '总经理直接验收',
-    manual: '由我验收',
+    manual: '人工验收',
+    step: '逐项验收',
+    concentrated: '集中验收',
   };
   const globalModeLabel = modeNames[globalRp.defaultMode] ?? modeNames.auto;
   const globalMax = Number.isFinite(Number(globalRp.maxRework)) && Number(globalRp.maxRework) >= 0 ? Number(globalRp.maxRework) : 2;
