@@ -4,6 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import vm from 'node:vm';
 import { buildReviewPrompt, readRemember } from '../worker/lib/ai-review.mjs';
 import { gitExec } from '../worker/lib/git-engine.mjs';
 import { changeMemory, loadMemory, MEMORY_FILE, memoryPrompt, parseMemory, readLocalMirrorMemory, saveMemoryChange, saveMemoryChangesBatch } from '../worker/lib/memory.mjs';
@@ -241,10 +242,174 @@ test('saveMemoryChangesBatch applies multiple edits in a single commit and write
       assert.ok(events.some(e => e.type === 'memory_updated' && e.repo === 'o/m' && e.pendingSync === false && e.counts.active === 4));
       // init (1) + saveMemoryChangesBatch (2) + coalesced write-behind (3) = 3 commits total
       assert.equal(gitExec(tmp, ['--git-dir', remote, 'rev-list', '--count', 'dev']).trim(), '3');
+
+      const settled = async () => {
+        for (let i = 0; i < 100; i++) {
+          await new Promise(r => setTimeout(r, 100));
+          const state = await fetch(base + '/api/memory?repo=o/m&fresh=1').then(r => r.json());
+          if (!state.pendingSync) return state;
+        }
+        assert.fail('memory sync timed out');
+      };
+      const change = (action, fields = {}) => post({ repo: 'o/m', action, ...fields });
+      const added = await change('add', { text: '临时结论', id: 'untrusted' });
+      const id = added.records.at(-1).id;
+      assert.notEqual(id, 'untrusted');
+      await change('edit', { id, text: '最终结论' });
+      await change('archive', { id });
+      const proposal = await change('propose', { text: '新建议' });
+      const candidateId = proposal.records.at(-1).id;
+      await change('confirm', { id: candidateId });
+      const saved = await settled();
+      assert.equal(saved.syncError, undefined);
+      const fromGit = () => parseMemory(gitExec(tmp, ['--git-dir', remote, 'show', 'dev:' + MEMORY_FILE]));
+      const persisted = fromGit().records;
+      assert.equal(persisted.find(r => r.id === id)?.text, '最终结论');
+      assert.equal(persisted.find(r => r.id === id)?.status, 'archived');
+      assert.equal(persisted.find(r => r.id === candidateId)?.status, 'active');
+
+      // Simulate a remote outage. A later write must not hide the unsaved batch.
+      fs.renameSync(remote, remote + '.offline');
+      const offline = await change('add', { text: '等待重试' });
+      const offlineId = offline.records.at(-1).id;
+      await change('edit', { id: offlineId, text: '断线后编辑' });
+      assert.ok((await settled()).syncError);
+      assert.ok((await change('add', { text: '另一条' })).error);
+      assert.ok((await settled()).syncError);
+      fs.renameSync(remote + '.offline', remote);
+      await change('retry_sync');
+      assert.equal((await settled()).syncError, undefined);
+      assert.deepEqual(fromGit().records.filter(r => r.id === offlineId).map(r => r.text), ['断线后编辑']);
+
+      // Simulate an unrecoverable remote conflict: external commit adds the same line while queued.
+      const queuedConflict = await change('add', { text: '冲突结论' });
+      assert.equal(queuedConflict.pendingSync, true);
+      await saveMemoryChange({ repo: 'o/m', url: remote, branch: 'dev', dataDir: tmp, by: '外部', change: { action: 'add', text: '冲突结论' } });
+      const conflicted = await settled();
+      assert.match(String(conflicted.syncError ?? ''), /已经记过/);
+      const blockedRes = await fetch(`${base}/api/memory/change`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repo: 'o/m', action: 'add', text: '冲突后新一条' }),
+      });
+      assert.equal(blockedRes.status, 409);
+      await change('retry_sync');
+      assert.match(String((await settled()).syncError ?? ''), /已经记过/);
+
+      // discard_failed clears the stuck batch, reloads authoritative state, emits SSE, and unblocks writes.
+      const eventsBeforeDiscard = events.length;
+      const discarded = await change('discard_failed');
+      assert.equal(discarded.syncError, undefined);
+      assert.equal(discarded.pendingSync, undefined);
+      assert.ok(discarded.records.some(r => r.text === '冲突结论' && r.confirmedBy === '外部'));
+      assert.ok(!discarded.records.some(r => r.text === '冲突后新一条'));
+      assert.ok(events.slice(eventsBeforeDiscard).some(e => e.type === 'memory_updated' && e.repo === 'o/m' && e.pendingSync === false && !e.syncError));
+      const afterDiscard = await change('add', { text: '恢复后新增' });
+      assert.equal(afterDiscard.pendingSync, true);
+      const settledAfter = await settled();
+      assert.equal(settledAfter.syncError, undefined);
+      assert.ok(fromGit().records.some(r => r.text === '恢复后新增'));
     } finally {
       server.close();
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('FleetMemory preserves syncError on double-click, rolls back to confirmedMem, and discards failed batch', async () => {
+  const flushMicrotasks = async (n = 8) => {
+    for (let i = 0; i < n; i += 1) await Promise.resolve();
+  };
+  const makeEl = () => ({
+    value: '',
+    checked: true,
+    dataset: {},
+    onclick: null,
+    onchange: null,
+    focus() {},
+    addEventListener() {},
+  });
+  let handlers = {};
+  const box = {
+    innerHTML: '',
+    isConnected: true,
+    querySelector(sel) {
+      if (sel === '[data-mem-retry-sync]' && this.innerHTML.includes('data-mem-retry-sync')) return (handlers.retry ||= makeEl());
+      if (sel === '[data-mem-discard-failed]' && this.innerHTML.includes('data-mem-discard-failed')) return (handlers.discard ||= makeEl());
+      if (sel === '[data-mem-new]' && this.innerHTML.includes('data-mem-new')) return (handlers.newBtn ||= makeEl());
+      if (sel === '[data-mem-on]') return (handlers.toggle ||= makeEl());
+      if (sel === '[data-mem-text]') return (handlers.text ||= makeEl());
+      if (sel === '[data-mem-scope]') return (handlers.scope ||= makeEl());
+      if (sel === '[data-mem-save]') return (handlers.save ||= makeEl());
+      if (sel === '[data-mem-cancel]') return (handlers.cancel ||= makeEl());
+      if (sel === '[data-mem-again]') return (handlers.again ||= makeEl());
+      return null;
+    },
+    querySelectorAll() { return []; },
+  };
+  const calls = [];
+  let mode = 'normal';
+  const serverBase = { enabled: true, records: [{ id: 'a1', status: 'active', text: '基线', scope: '', source: '', proposedBy: '用户', confirmedBy: '用户', createdAt: '2027-01-01T00:00:00Z', updatedAt: '2027-01-01T00:00:00Z', history: [] }] };
+  const serverError = { ...serverBase, syncError: '已经记过这条了' };
+  const windowObj = { FleetPlain: { shortTime: () => '刚刚' } };
+  const sandbox = {
+    window: windowObj,
+    FleetPlain: windowObj.FleetPlain,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    AbortController,
+    URLSearchParams,
+    fetch: async (url, opts) => {
+      const body = opts?.body ? JSON.parse(opts.body) : null;
+      calls.push({ url, body });
+      if (!body) {
+        return { ok: true, json: async () => (mode === 'error' ? serverError : serverBase) };
+      }
+      if (body.action === 'discard_failed') {
+        mode = 'normal';
+        return { ok: true, json: async () => serverBase };
+      }
+      if (mode === 'fail_post') {
+        return { ok: false, json: async () => ({ error: '上次保存失败，请先重试同步' }) };
+      }
+      return { ok: true, json: async () => ({ ...serverBase, pendingSync: true }) };
+    },
+  };
+  vm.runInNewContext(fs.readFileSync(new URL('../worker/ui/web/memory-view.js', import.meta.url), 'utf8'), sandbox);
+
+  const toasts = [];
+  const changes = [];
+  const mounted = windowObj.FleetMemory.mount(box, { repo: 'o/ui', toast: t => toasts.push(t), onChange: (_r, m) => changes.push(m) });
+  await flushMicrotasks(20);
+  assert.ok(box.innerHTML.includes('基线'), `unexpected html: ${box.innerHTML}`);
+
+  // Rapid double toggle failure must roll back cleanly to confirmedMem (enabled=true), not intermediate optimistic state.
+  mode = 'fail_post';
+  handlers.toggle.checked = false;
+  handlers.toggle.onchange({ target: handlers.toggle });
+  handlers.toggle.checked = true;
+  handlers.toggle.onchange({ target: handlers.toggle });
+  await flushMicrotasks(20);
+  assert.equal(changes.at(-1).enabled, true);
+  assert.equal(box.innerHTML.includes('上次保存失败，请先重试同步'), true);
+
+  // When server reports syncError, attempting a write must NOT clear syncError or send optimistic POST.
+  mode = 'error';
+  handlers = {};
+  await mounted.reload();
+  assert.equal(box.innerHTML.includes('同步未完成：已经记过这条了'), true);
+  assert.equal(box.innerHTML.includes('data-mem-discard-failed'), true);
+  const callsBeforeBlocked = calls.length;
+  handlers.toggle.checked = false;
+  handlers.toggle.onchange({ target: handlers.toggle });
+  assert.equal(calls.length, callsBeforeBlocked);
+  assert.equal(box.innerHTML.includes('同步未完成：已经记过这条了'), true);
+
+  // Clicking discard_failed sends action=discard_failed and restores clean authoritative state.
+  await handlers.discard.onclick();
+  await flushMicrotasks();
+  assert.equal(calls.at(-1).body.action, 'discard_failed');
+  assert.equal(box.innerHTML.includes('同步未完成'), false);
+  assert.ok(toasts.some(t => t.includes('已放弃未同步改动')));
 });

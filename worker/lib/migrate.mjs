@@ -49,6 +49,7 @@ export function migrateFromPollDir(pollDir) {
   let pc = os.hostname().split('-')[0].toLowerCase().replace(/[^a-z0-9-]/g, '-') || 'node-1';
   const projectsMap = new Map();
   const customAdapterHints = [];
+  const warnings = [];
   const seenAdapters = new Set();
 
   for (const { file, config } of discovered) {
@@ -56,6 +57,13 @@ export function migrateFromPollDir(pollDir) {
     if (!config.command) continue;
 
     const repo = resolveRepoSlug(config);
+    const binName = path.win32.basename(String(config.command[0] ?? 'generic'));
+    const cli = binName.replace(/\.(cmd|exe|bat)$/i, '').toLowerCase();
+    if (cli === 'claude') {
+      const role = config.who?.[0] ?? path.basename(file, '.json');
+      warnings.push(`已跳过 ${repo} 的岗位 ${role}，不再内置 Claude，请手动选择其他工具`);
+      continue;
+    }
     if (!projectsMap.has(repo)) {
       projectsMap.set(repo, {
         repo,
@@ -64,9 +72,7 @@ export function migrateFromPollDir(pollDir) {
         roles: [],
       });
     }
-    const binName = path.basename(String(config.command[0] ?? 'generic'));
-    const cli = binName.replace(/\.(cmd|exe|bat)$/i, '').toLowerCase();
-    if (!['claude', 'codex', 'gemini', 'opencode', 'aider'].includes(cli) && !seenAdapters.has(cli)) {
+    if (!['codex', 'gemini', 'opencode', 'aider', 'copilot', 'doubao', 'agy'].includes(cli) && !seenAdapters.has(cli)) {
       seenAdapters.add(cli);
       const workPath = typeof config.work === 'string' ? config.work.trim() : '';
       const mappedArgs = config.command.slice(1).map(arg =>
@@ -106,5 +112,6 @@ export function migrateFromPollDir(pollDir) {
       projects: [...projectsMap.values()],
     },
     customAdapterHints,
+    warnings,
   };
 }

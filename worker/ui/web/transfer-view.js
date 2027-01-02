@@ -210,7 +210,8 @@ function renderImportTab(body, go, node) {
     try {
       const d = await postJson(apiUrl('/api/projects/import', node), { ...src, dryRun: true });
       source = src;
-      box.innerHTML = d.projects.map(p => `<div class="tf-project"><label class="check-line"><input type="checkbox" data-tf-pick="${esc(p.repo)}" ${p.exists ? '' : 'checked'} /> <b>${esc(p.displayName || p.repo)}</b> <span class="hint">${esc(p.repo)}</span></label>` +
+      box.innerHTML = (d.warnings ?? []).map(w => `<div class="banner warn">${esc(w)}</div>`).join('') +
+        d.projects.map(p => `<div class="tf-project"><label class="check-line"><input type="checkbox" data-tf-pick="${esc(p.repo)}" ${p.exists ? '' : 'checked'} /> <b>${esc(p.displayName || p.repo)}</b> <span class="hint">${esc(p.repo)}</span></label>` +
         (p.exists ? '<div class="hint" style="color:var(--warn);">这台电脑已经接了它；勾上就会用文件里的设置换掉现在的</div>' : '') +
         transferRolesHtml({ ...p, roles: p.roles.map(x => ({ ...x, taken: false })) }, d.clis) +
         (p.setupCommand || p.roles.some(x => x.testCommand) ? `<label class="check-line"><input type="checkbox" data-tf-commands="${esc(p.repo)}" /> 上面的命令我认得，可以在这台电脑上自动运行<span class="hint">（不勾就不导入命令，别的照常）</span></label>` : '') + '</div>').join('');

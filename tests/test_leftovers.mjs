@@ -32,6 +32,33 @@ test('a folder is matched by whole names, on Windows without regard to case or s
   assert.ok(folderTooWide(path.parse(os.homedir()).root));
 });
 
+test('guard the home folder and its parents even with dot segments in HOME', () => {
+  const base = path.resolve(os.tmpdir(), 'guard', 'users');
+  const home = path.join(base, 'user');
+  const alias = [path.dirname(base), 'other', '..', 'users', '.', 'user'].join(path.sep);
+  assert.ok(folderTooWide(home, alias));
+  assert.ok(folderTooWide(base, alias));
+  assert.ok(!folderTooWide(home + '-other', alias));
+  assert.ok(!folderTooWide(path.join(home, 'work'), alias));
+});
+
+test('a workspace link to home cannot select personal programs', async t => {
+  const tmp = makeTmp();
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const link = path.join(tmp, 'workspace');
+  fs.symlinkSync(path.resolve(os.homedir()), link, process.platform === 'win32' ? 'junction' : 'dir');
+  const listFn = async () => ({ list: [{ pid: 9000001, name: 'personal', cwd: fs.realpathSync(os.homedir()) }] });
+  assert.deepEqual(await programsIn(link, { listFn }), []);
+});
+
+test('arguments that leave a workspace are not evidence of ownership', () => {
+  for (const win of [false, true]) {
+    const dir = win ? 'C:\\work\\role' : '/work/role';
+    const args = [win ? '--file=C:\\work\\role\\..\\private' : '/work/role/../private'];
+    assert.deepEqual(programsAmong([{ pid: 9000001, args }], [dir], { win }), []);
+  }
+});
+
 test('the Windows listing: programs, arguments and what a run may close', () => {
   const dir = 'C:\\Users\\li\\.agent-fleet-data\\workspaces\\o_r-dev-1';
   const row = (ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine, Started = '2026-12-31T09:41:00.0000000Z') => ({ ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine, Started });

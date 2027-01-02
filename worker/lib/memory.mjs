@@ -40,7 +40,7 @@ function wording(change, old = {}) {
 }
 
 // Every change keeps who made it, when, and what the line said before.
-export function changeMemory(mem, change, { by = '用户', now = new Date().toISOString() } = {}) {
+export function changeMemory(mem, change, { by = '用户', newId, now = new Date().toISOString() } = {}) {
   const who = clean(by, 60);
   if (change.action === 'enable' || change.action === 'disable') return { ...mem, enabled: change.action === 'enable' };
   const records = mem.records.map(r => ({ ...r }));
@@ -51,8 +51,11 @@ export function changeMemory(mem, change, { by = '用户', now = new Date().toIS
     const waiting = change.action === 'propose';
     if (waiting && records.filter(r => r.status === 'candidate').length >= MAX_WAITING) throw new Error(`已经有 ${MAX_WAITING} 条等着确认`);
     if (!waiting && records.filter(r => r.status === 'active').length >= MAX_ACTIVE) throw new Error(`最多记 ${MAX_ACTIVE} 条，先把不用的停掉`);
+    // Only the server-side queue supplies newId. Never accept a client-selected ID on add.
+    const id = newId ?? crypto.randomBytes(4).toString('hex');
+    if (records.some(r => r.id === id)) throw new Error('记录编号重复，请刷新后再试');
     records.push({
-      id: crypto.randomBytes(4).toString('hex'), status: waiting ? 'candidate' : 'active', text, scope, source: clean(change.source, MAX_SOURCE),
+      id, status: waiting ? 'candidate' : 'active', text, scope, source: clean(change.source, MAX_SOURCE),
       proposedBy: who, confirmedBy: waiting ? '' : who, createdAt: now, updatedAt: now, history: [],
     });
     return { ...mem, records };
@@ -137,7 +140,7 @@ export async function saveMemoryChangesBatch({ repo, url = null, branch = 'dev',
     edit: current => {
       let mem = parseMemory(current);
       for (const item of changes) {
-        mem = changeMemory(mem, item.change, { by: item.by ?? '用户' });
+        mem = changeMemory(mem, item.change, { by: item.by ?? '用户', newId: item.newId });
       }
       const message = changes.length === 1
         ? `memory: ${VERBS[changes[0].change.action] ?? changes[0].change.action}`

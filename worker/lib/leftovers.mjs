@@ -19,6 +19,8 @@ const norm = (p, win) => {
 export function isInside(dir, file, { win = process.platform === 'win32' } = {}) {
   const d = norm(dir, win);
   const f = norm(file, win);
+  // A parent hop can leave the workspace, especially through a symlink.
+  if (f.split('/').includes('..')) return false;
   return Boolean(d && f) && (f === d || f.startsWith(`${d}/`));
 }
 
@@ -31,7 +33,7 @@ const argInside = (dir, arg, opts) => isInside(dir, arg, opts) || (arg.includes(
 // A folder this wide would take in half the computer.
 export function folderTooWide(dir, home = os.homedir()) {
   const full = path.resolve(dir);
-  return full === path.parse(full).root || isInside(full, home) || full.split(path.sep).filter(Boolean).length < 2;
+  return full === path.parse(full).root || isInside(full, path.resolve(home)) || full.split(path.sep).filter(Boolean).length < 2;
 }
 
 // Which of the listed programs are open in one of `dirs`. With `windows` ([[from, to], …]), only the ones a run
@@ -146,11 +148,17 @@ export async function listProcesses() {
 
 export async function programsIn(dir, { windows = null, listFn = listProcesses } = {}) {
   if (!dir || folderTooWide(dir)) return [];
+  // Check both the configured path and its target before looking at any processes.
+  let real;
+  try {
+    real = fs.realpathSync.native(dir);
+    if (folderTooWide(real, fs.realpathSync.native(os.homedir()))) return [];
+  } catch {
+    // An unresolved folder is not enough evidence to close a program.
+    return [];
+  }
   const all = await listFn();
   if (!all) return [];
-  // Linux shows the folder behind a symbolic link.
-  let real = dir;
-  try { real = fs.realpathSync.native(dir); } catch { /* moved or gone */ }
   return programsAmong(all.list, [...new Set([dir, real])], { windows, skip: all.skip });
 }
 

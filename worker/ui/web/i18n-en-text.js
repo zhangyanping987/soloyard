@@ -1,6 +1,11 @@
 // English for text that is put together while the program runs: `{}` stands for a value, `{1}` `{2}` when the order differs.
 // Used by the web pages and by the command line. `node scripts/i18n-scan.mjs` lists what is still missing.
 Object.assign(window.FleetI18nEn.templates, {
+  '记录编号重复，请刷新后再试': 'Duplicate record ID. Refresh and try again.',
+  '上次保存失败，请先重试同步': 'The last save failed. Retry sync first.',
+  '正在同步，请稍后再试': 'Sync in progress. Please try again shortly.',
+  '已跳过 {} 的岗位 {}，不再内置 Claude，请手动选择其他工具': 'Skipped role {2} in {1}. Claude is no longer built in. Choose another tool manually.',
+  '没有可导入的岗位，未写入配置': 'No roles to import. The configuration was not written.',
   '{} 还剩多少额度': 'How much {} quota is left',
   '那台电脑的版本旧，先更新再填': 'That machine runs an older version. Update it first.',
   '移除 {} 的这个账号？': 'Remove this {} account?',
@@ -2374,6 +2379,8 @@ Object.assign(window.FleetI18nEn.templates, {
   '重试同步': 'Retry sync',
   '正在重新同步…': 'Retrying sync…',
   '没有要保存的记忆改动': 'No memory changes to save',
+  '放弃未同步改动': 'Discard unsynced changes',
+  '已放弃未同步改动，恢复为最新内容': 'Discarded unsynced changes and restored latest content',
   '项目记忆 ({})': 'Project Memory ({})',
   '已定 {} 条': '{} confirmed',
   '已定 {} 条 · {} 条待确认': '{} confirmed · {} to confirm',

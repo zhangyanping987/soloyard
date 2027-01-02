@@ -594,3 +594,16 @@ test('a computer that is low on disk can still install a new version', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('migration skips retired Claude commands without suggesting a replacement adapter', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'af-retired-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const [id, bin] of [['old', 'claude'], ['win', 'C:\\tools\\Claude.CMD'], ['keep', 'codex']]) {
+    fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify({ repo: 'o/r', command: [bin, '-p', '{prompt}'] }));
+  }
+  const result = migrateFromPollDir(dir);
+  assert.deepEqual(result.workerConfig.projects[0].roles.map(r => r.cli), ['codex']);
+  assert.deepEqual(result.customAdapterHints, []);
+  assert.equal(result.warnings.length, 2);
+  assert.ok(result.warnings.every(w => w.includes('Claude') && w.includes('o/r')));
+});

@@ -93,10 +93,12 @@ export async function handleProjectRoutes(req, res, url, route, { loopback, runn
     if (route === '/api/projects/import' && req.method === 'POST') {
       const body = await readJsonBody(req);
       let file;
+      let warnings = [];
       if (body?.pollDir) {
         if (!loopback) return reply(403, { error: '旧设置只能在它所在的那台电脑上导入' });
         const old = migrateFromPollDir(path.resolve(String(body.pollDir)));
-        if (!old.workerConfig.projects.length) return reply(400, { error: '这个文件夹里没找到旧的接活设置' });
+        warnings = old.warnings;
+        if (!old.workerConfig.projects.length) return reply(400, { error: warnings.join('\n') || '这个文件夹里没找到旧的接活设置' });
         file = readTransferFile({ kind: 'agent-fleet-projects', version: 1, projects: old.workerConfig.projects.filter(p => /^[^/\s]+\/[^/\s]+$/.test(p.repo)) });
       } else {
         file = readTransferFile(body?.file);
@@ -107,6 +109,7 @@ export async function handleProjectRoutes(req, res, url, route, { loopback, runn
         return reply(200, {
           dryRun: true,
           from: file.from,
+          warnings,
           projects: previewTransfer(file.projects, { existing: runner?.config?.projects ?? [], usable }),
           clis: (doctor?.clis ?? []).filter(c => usable.includes(c.name)).map(c => ({ name: c.name, displayName: c.displayName || c.name })),
         });

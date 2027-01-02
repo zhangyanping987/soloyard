@@ -477,6 +477,8 @@ function cmdMigrate() {
   const preview = migrateFromPollDir(path.resolve(pollDir));
   const writeTo = getFlag('--write');
   if (writeTo) {
+    for (const warning of preview.warnings) console.warn(warning);
+    if (!preview.workerConfig.projects.length && preview.warnings.length) throw new Error('没有可导入的岗位，未写入配置');
     writeJsonAtomic(path.resolve(writeTo), preview.workerConfig);
     console.log(`已写入 ${path.resolve(writeTo)}（旧配置未修改）`);
   } else {

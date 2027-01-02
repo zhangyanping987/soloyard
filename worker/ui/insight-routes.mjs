@@ -66,7 +66,7 @@ async function flushMemoryQueue(runner, cacheKey, where, broadcast = null) {
     if (q.pending.length > 0) {
       let merged = authoritative;
       for (const item of q.pending) {
-        try { merged = changeMemory(merged, item.change, { by: item.by }); } catch { /* keep last valid */ }
+        try { merged = changeMemory(merged, item.change, { by: item.by, newId: item.newId }); } catch { /* keep last valid */ }
       }
       const counts = memoryCounts(merged);
       getMemMap(runner).set(cacheKey, { mem: merged, at: Date.now(), pendingSync: true, syncError: '' });
@@ -83,7 +83,10 @@ async function flushMemoryQueue(runner, cacheKey, where, broadcast = null) {
       runner.evaluateRepo?.(where.repo)?.catch?.(() => {});
     }
   } catch (err) {
-    q.failed = [...q.failed, ...batch];
+    // New writes can depend on the failed batch. Retry them together, in order.
+    q.failed.push(...batch, ...q.pending.splice(0));
+    clearTimeout(q.timer);
+    q.timer = null;
     q.syncError = err?.message ?? '同步失败';
     const cur = getMemMap(runner).get(cacheKey);
     if (cur) {
@@ -296,7 +299,13 @@ export async function handleInsightRoutes(req, res, url, route, { runner, port, 
       ? path.join(runner.mirrorsDir, `${repo.replace(/[^a-zA-Z0-9._-]/g, '_')}.git`)
       : '';
     if (!change) {
-      if (loadFn === loadMemory && url.searchParams.get('fresh') !== '1') {
+      // Never replace a pending or failed local write with an older remote snapshot.
+      const queuedSnapshot = () => {
+        if (loadFn !== loadMemory || !hasPendingOrFailed(runner, memKey)) return null;
+        const entry = getMemMap(runner).get(memKey);
+        return entry && { ...entry.mem, pendingSync: entry.pendingSync, syncError: entry.syncError || undefined };
+      };
+      if (loadFn === loadMemory && (url.searchParams.get('fresh') !== '1' || hasPendingOrFailed(runner, memKey))) {
         const cached = getMemMap(runner).get(memKey);
         if (cached) {
           if (!cached.pendingSync && Date.now() - cached.at >= MEMORY_TTL_MS) {
@@ -309,6 +318,8 @@ export async function handleInsightRoutes(req, res, url, route, { runner, port, 
           });
         }
         const localMem = await readLocalMirrorMemory(mirrorPath, branch);
+        const queued = queuedSnapshot();
+        if (queued) return reply(200, queued);
         if (localMem) {
           getMemMap(runner).set(memKey, { mem: localMem, at: Date.now(), pendingSync: false, syncError: '' });
           runner._memory?.set(repo, memoryCounts(localMem));
@@ -317,6 +328,8 @@ export async function handleInsightRoutes(req, res, url, route, { runner, port, 
         }
       }
       const mem = await loadFn(where);
+      const queued = queuedSnapshot();
+      if (queued) return reply(200, queued);
       if (loadFn === loadMemory) getMemMap(runner).set(memKey, { mem, at: Date.now(), pendingSync: false, syncError: '' });
       return reply(200, mem);
     }
@@ -337,10 +350,35 @@ export async function handleInsightRoutes(req, res, url, route, { runner, port, 
       }
       return reply(200, { ...(cached?.mem ?? { enabled: true, records: [] }), pendingSync: q.pending.length > 0 || q.flushing });
     }
+    if (action === 'discard_failed') {
+      const q = ensureMemQueue(runner, memKey);
+      if (q.flushing) return reply(409, { error: '正在同步，请稍后再试' });
+      q.failed = [];
+      q.pending = [];
+      q.syncError = '';
+      if (q.timer) { clearTimeout(q.timer); q.timer = null; }
+      let fresh;
+      try {
+        fresh = await loadFn(where);
+      } catch {
+        fresh = (await readLocalMirrorMemory(mirrorPath, branch)) ?? { enabled: true, records: [] };
+      }
+      const counts = memoryCounts(fresh);
+      getMemMap(runner).set(memKey, { mem: fresh, at: Date.now(), pendingSync: false, syncError: '' });
+      runner._memory?.set(repo, counts);
+      runner._writeAudit?.({ event: 'memory_discard_failed', source: String(req.headers['x-af-source'] || 'ui'), repo, by: by || '用户' });
+      broadcast?.({ type: 'memory_updated', repo, branch, counts, pendingSync: false });
+      return reply(200, fresh);
+    }
+    const queue = getMemQueues(runner).get(memKey);
+    if (queue?.failed.length) return reply(409, { error: '上次保存失败，请先重试同步' });
+    if (body?.sync === true && hasPendingOrFailed(runner, memKey)) return reply(409, { error: '正在同步，请稍后再试' });
     const changePayload = { action, id: body?.id, text: body?.text, scope: body?.scope, source: body?.source || (action === 'add' ? '手动添加' : '') };
     if (saveFn === saveMemoryChange && body?.sync !== true) {
-      const cached = getMemMap(runner).get(memKey);
-      const baseMem = cached?.mem ?? await readLocalMirrorMemory(mirrorPath, branch);
+      const local = getMemMap(runner).get(memKey)?.mem ?? await readLocalMirrorMemory(mirrorPath, branch);
+      if (getMemQueues(runner).get(memKey)?.failed.length) return reply(409, { error: '上次保存失败，请先重试同步' });
+      // Another request may have populated the cache while the mirror was being read.
+      const baseMem = getMemMap(runner).get(memKey)?.mem ?? local;
       if (baseMem) {
         const nextMem = changeMemory(baseMem, changePayload, { by: by || '用户' });
         const counts = memoryCounts(nextMem);
@@ -350,7 +388,8 @@ export async function handleInsightRoutes(req, res, url, route, { runner, port, 
         broadcast?.({ type: 'memory_updated', repo, branch, counts, pendingSync: true });
         const q = ensureMemQueue(runner, memKey);
         q.syncError = '';
-        q.pending.push({ by: by || '用户', change: changePayload });
+        const newId = action === 'add' || action === 'propose' ? nextMem.records.at(-1).id : undefined;
+        q.pending.push({ by: by || '用户', change: changePayload, newId });
         scheduleMemoryFlush(runner, memKey, where, MEMORY_FLUSH_DEBOUNCE_MS, broadcast);
         return reply(200, { ...nextMem, pendingSync: true });
       }
