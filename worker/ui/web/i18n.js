@@ -173,7 +173,8 @@ window.FleetI18n = (() => {
     if (!marked && parent?.closest?.('script,style,code,pre,textarea,[data-no-i18n]')) return;
     const cur = node.nodeValue ?? '';
     if (!origText.has(node)) {
-      if (!CJK_RE.test(cur)) return;
+      const { exact } = getDict();
+      if (!CJK_RE.test(cur) && !Object.prototype.hasOwnProperty.call(exact, cur.trim())) return;
       origText.set(node, cur);
     }
     const base = origText.get(node);
