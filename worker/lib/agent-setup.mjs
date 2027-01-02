@@ -1,6 +1,6 @@
 // One-command AI client integration helper (`soloyard setup-agent`).
 // Safely installs the portable `SKILL.md` and non-destructively merges `mcpServers["agent-fleet"]`
-// into detected AI coding clients (Claude Code, Codex, Cursor, Antigravity).
+// into detected AI coding clients (Codex, Cursor, Antigravity, Copilot).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -108,13 +108,6 @@ function buildClientSpecs(homeDir) {
       detectDir: path.join(homeDir, '.gemini', 'antigravity'),
       skillDest: path.join(homeDir, '.gemini', 'antigravity', 'skills', 'agent-fleet', 'SKILL.md'),
       mcpFile: path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'),
-    },
-    {
-      id: 'claude',
-      detectDir: path.join(homeDir, '.claude'),
-      detectFile: path.join(homeDir, '.claude.json'),
-      skillDest: path.join(homeDir, '.claude', 'skills', 'agent-fleet', 'SKILL.md'),
-      mcpFile: path.join(homeDir, '.claude.json'),
     },
     {
       id: 'codex',

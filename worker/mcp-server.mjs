@@ -1,6 +1,6 @@
 // Zero-dependency stdio MCP (Model Context Protocol) server for Soloyard.
 // Speaks newline-delimited JSON-RPC 2.0 on stdin/stdout so any external MCP client
-// (Codex, Gemini, Copilot, Antigravity, Cursor, Claude Code, etc.) can handle
+// (Codex, Gemini, Copilot, Antigravity, Cursor, etc.) can handle
 // executive orchestration, identity/role division, monitoring, diagnostics, and ops.
 // IMPORTANT: Never write non-JSON-RPC output to stdout.
 import fs from 'node:fs';

@@ -182,8 +182,8 @@ flowchart TD
 
 | 需求域 | 用户目标 | 当前实现与安全边界 |
 |---|---|---|
-| **管理层会话与零套娃** | 管理层去特定客户端绑定，Web 端专注看板与高敏运维 | 移除 Web 内置对话弹窗；**任意支持 MCP 的外部客户端**（Codex / Gemini / Copilot / Antigravity / Cursor / Claude Code 等）经 **`fleet_*` MCP 工具**管理身份分工、派单、介入与日常运维。`dispatchedBy` 属协同标识（非密码学硬权限隔离）；约定同一时刻只开一个 GM 决策会话、每仓一个 Lead 会话。 |
-| **全路径 `disabledClis` 风控隔离** | 彻底移除 Claude Code 执行适配器，禁用有风控风险的 CLI 且不影响外部 MCP 客户端 | 已移除 `worker/adapters/claude.mjs`，`bwrap` 永久遮蔽 `~/.claude` 与 `~/.claude.json`；`disabledClis` 在 `doctor`（跳过 `detect()`）、`smokeTestCli`、`interveneTask`、`checkAccount`、`startCliLogin` 全路径拒绝启动，Web 与 `/guide` 默认隐藏（折叠开关供排查）。 |
+| **管理层会话与零套娃** | 管理层去特定客户端绑定，Web 端专注看板与高敏运维 | 移除 Web 内置对话弹窗；**任意支持 MCP 的外部客户端**（Codex / Gemini / Copilot / Antigravity / Cursor 等）经 **`fleet_*` MCP 工具**管理身份分工、派单、介入与日常运维。`dispatchedBy` 属协同标识（非密码学硬权限隔离）；约定同一时刻只开一个 GM 决策会话、每仓一个 Lead 会话。 |
+| **全路径 `disabledClis` 风控隔离** | 彻底移除全部 Claude Code 集成，禁用有风控风险的 CLI | 已移除 `worker/adapters/claude.mjs`、`plugins/claude.json`、`/api/oauth/usage` 探测及 `setup-agent` `~/.claude*` 写入，`bwrap` 永久遮蔽 `~/.claude` 与 `~/.claude.json`；`disabledClis` 在 `doctor`（跳过 `detect()`）、`smokeTestCli`、`interveneTask`、`checkAccount`、`startCliLogin` 全路径拒绝启动，Web 与 `/guide` 默认隐藏（折叠开关供排查）。 |
 | **并发、幂等与唯一性治理** | 防止多管理层同时写 `plan.md` 冲突、误抢租约与双头管理 | `dispatchPlanTask` 按仓库加锁 + 最多 4 次 rebase 重试 + `idempotencyKey` 24h 去重；`worker` 节点服务端拒绝管理层写接口；MCP `forceRelease` 必须填写 `reason` 并审计 `operator` / `previousHolder` / `previousEpoch`；`/api/accounts` 增删切号与自动切换限制 loopback；`art-review` 返回 `previousDecision` 与 `conflict`。 |
 | **模式与登录状态实时同步** | `/`, `/guide`, 多标签页与主分节点间的模式和登录态时刻一致 | 后端 `effectiveNodeRole`（`standalone`/`hub`/`worker`）为唯一真源；`/guide` 订阅 SSE (`/api/events`)、`visibilitychange` 与 `storage`；`POST /api/peers/sync-github` 支持 `ALL` 批量同步且新配对时自动补同步 GitHub 登录态；`doctor` 在本机登录文件更新后自动清理过期 `need_login` 缓存 |
 | **CLI 登录态和额度** | 看得到每个 CLI 的登录状态、计费方式、剩余额度或积分、调用次数 | `doctor` 汇总 `accountSummary`，显示在账号窗口和 `/guide`；远程电脑的只读，可以刷新额度 |

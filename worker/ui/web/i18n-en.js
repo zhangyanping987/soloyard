@@ -907,7 +907,8 @@ window.FleetI18nEn = (() => {
 
     // === External AI / MCP modal ===
     '让外部 AI 来操作': 'External AI Control (MCP)',
-    '接入后，这台电脑上的 AI 软件（Codex、Grok Build、Claude Code 等）可以直接看进度、派任务、验收。登录、密钥和删账号仍然只能你自己在网页里做。': 'Once connected, AI clients on this machine (Codex, Grok Build, Claude Code, etc.) can inspect status, dispatch tasks, and review. Logins, secrets, and account deletion remain human-only.',
+    '接入后，这台电脑上的 AI 软件（Codex、Grok Build、Antigravity 等）可以直接看进度、派任务、验收。登录、密钥和删账号仍然只能你自己在网页里做。': 'Once connected, AI clients on this machine (Codex, Grok Build, Antigravity, etc.) can inspect status, dispatch tasks, and review. Logins, secrets, and account deletion remain human-only.',
+    '声明：为避免触发官方风控与封号风险，本程序已彻底移除 Claude Code 集成与额度探测，也不会读取或修改 ~/.claude 登录目录；请勿通过自定义插件将订阅账号用于违反平台条款的自动化调用。': 'Notice: To protect your accounts from provider ban risks, Soloyard removes all Claude Code integration and quota probing and never reads or modifies ~/.claude; do not use custom plugins to automate subscription accounts against provider terms.',
     '接入选中的软件': 'Connect selected clients',
     '接入中...': 'Connecting...',
     '接入失败': 'Connection failed',

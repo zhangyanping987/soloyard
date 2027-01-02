@@ -12,7 +12,7 @@
 ```mermaid
 flowchart TD
     User["老板（用户）"]
-    Hub["主节点（指挥部）<br/>总经理 / 项目负责人会话（Claude / Antigravity）<br/>Web 任务与人物看板 · 统一添加项目"]
+    Hub["主节点（指挥部）<br/>总经理 / 项目负责人会话（Codex / Antigravity）<br/>Web 任务与人物看板 · 统一添加项目"]
     Relay["可选：云端零信任门铃 bell-relay<br/>https://relay.example.com/bell<br/>（只广播 repo/sha，不存代码与密钥）"]
     W1["分节点 A（Linux / GPU）<br/>出图 · 重型构建 · 代码执行"]
     W2["分节点 B（Linux / 笔记本）<br/>日常开发 · 单元测试"]
@@ -30,14 +30,14 @@ flowchart TD
 
 | 角色 | 跑在哪 | 负责什么 | 推荐项目配置 |
 |---|---|---|---|
-| **主节点（Hub）** | 你平时和 AI 对话的主力设备 | 总经理 & 各项目负责人长期会话（Claude / Antigravity）、Web「任务 & 人物看板」、统一添加/同步项目 | 勾选 **「仅看板 / 指挥部模式」**（`roles: []`），只看进度、不抢执行活（单设备时照常配岗位） |
+| **主节点（Hub）** | 你平时和 AI 对话的主力设备 | 总经理 & 各项目负责人长期会话（Codex / Antigravity）、Web「任务 & 人物看板」、统一添加/同步项目 | 勾选 **「仅看板 / 指挥部模式」**（`roles: []`），只看进度、不抢执行活（单设备时照常配岗位） |
 | **分节点（Worker）** | 任意 Linux / macOS / Windows 电脑 | 按本机硬件和已登录 CLI 自动领活、沙箱执行、提交 PR | 保留默认或按硬件分配岗位（如 `dev-1`、`art-1`、`qa-1`） |
 | **云端门铃（可选）** | 廉价云服务器 | 接收 GitHub Webhook 并秒级叫醒各节点；无门铃时节点自动按 60s 轮询 | 不存放源码、GitHub Token 或 SSH 密钥 |
 
 **项目同步规则**：主节点新增或修改项目（中文简称、分支、任务来源）时，同步到分节点会**保留分节点已有的执行岗位**——新项目在分节点默认以 `roles: []` 落盘，不会覆盖各机器自己的硬件分工。
 
 > [!WARNING]
-> **共享登录环境的账号安全提示**：切勿将同一份 `~/.claude` / `~/.claude.json` 复制到多台节点并发使用。若某节点处于共享登录态或共享出口环境，建议在 `worker.json` 配置 `"disabledClis": ["claude"]`（`bwrap` 会同步遮蔽 `~/.claude` 与 `.claude.json`），并保持 `autoFailover: false`。详见 [README.md](../README.md#安全与架构要点)。
+> **账号安全声明**：Soloyard 已彻底移除全部 Claude Code 集成、额度探测与 `setup-agent` `~/.claude*` 写入，且 Linux/WSL2 `bwrap` 沙箱永久遮蔽 `~/.claude*`。也切勿将其他 AI 的同一份登录目录复制到多台节点并发使用，详见 [README.zh-CN.md](../README.zh-CN.md#安全与架构要点)。
 
 ---
 
@@ -83,7 +83,7 @@ curl -fsSL https://raw.githubusercontent.com/zhangyanping987/soloyard/main/scrip
    安装脚本会自动完成：
    - 安装到 `~/.agent-fleet` 并注册 `~/.local/bin/soloyard`；
    - 配置后台开机自启（`systemd --user` / `launchd`）；
-   - 自动将 `soloyard` MCP 与 Skill 集成到本机已安装的 Claude Code / Antigravity / Codex 等客户端。
+   - 自动将 `soloyard` MCP 与 Skill 集成到本机已安装的 Antigravity / Codex / Cursor / Copilot 等客户端（不读取或修改 `~/.claude*`）。
 2. **验证服务与面板**：浏览器打开 `http://127.0.0.1:4310`。
 3. **登录 GitHub**（项目存在自己电脑上的可跳过）：点顶部「登录 GitHub」，按提示授权（或粘贴带 `repo, workflow` 权限的 Token）。
 4. **连接门铃（如已完成 Step 1）**：在「⋯ → 安装向导」的“连接云服务器”填入 `https://relay.example.com/bell` 和主节点 Token 保存。
@@ -129,11 +129,11 @@ curl -fsSL https://raw.githubusercontent.com/zhangyanping987/soloyard/main/scrip
 
 ## Step 5：日常协作工作流
 
-- **对话指挥**：直接在主节点的 **Claude / Antigravity** 会话里维护固定对话（如 `总经理`、`项目A | 负责人`），它们直接调用本机 `soloyard` MCP 查进度、派单、介入和看日志。
-  - 新开负责人会话时，在主节点控制台项目卡上点 **「复制 Claude 口令」** 粘贴即可接班。
+- **对话指挥**：直接在主节点的 **Codex / Antigravity** 会话里维护固定对话（如 `总经理`、`项目A | 负责人`），它们直接调用本机 `soloyard` MCP 查进度、派单、介入和看日志。
+  - 新开负责人会话时，在主节点控制台项目卡上点 **「复制负责人引导词 (MCP)」** 粘贴即可接班。
 - **看全局进度**：浏览器保持打开主节点 `http://127.0.0.1:4310`，切换到「全部节点」即可在首页 **「任务 & 人物看板」** 一眼看到所有机器在线状态、每个项目的待做/正在做/待拍板/阻塞数、实时在岗执行者。
 - **备用高管台**：如果某个外部客户端额度用完，也可点控制台顶部「👔 总经理 / 负责人」临时切换别的已登录 CLI 顶上。
-- **MCP 自动化同步**：在主节点 Claude / Antigravity 中也可直接调用 `fleet_sync_projects`（可选 `repo`、`peerId`）完成项目同步。
+- **MCP 自动化同步**：在主节点 Codex / Antigravity 中也可直接调用 `fleet_sync_projects`（可选 `repo`、`peerId`）完成项目同步。
 
 ---
 

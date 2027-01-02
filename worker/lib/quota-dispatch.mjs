@@ -124,7 +124,6 @@ export function buildTaskExecutionEnv({ runner, project, role, task, adapter, wo
     extraShareDirs: [...(runner.config.sandboxExtraShareDirs ?? []), ...(adapter.shareDirs ?? [])],
     disabledClis: runner.config.disabledClis ?? [],
     hideDirs: runner.config.sandboxHideDirs ?? [],
-    activeCli: adapter.name,
     gpu: taskWantsGpu(task, role),
   };
   return { primaryCli, account, effectiveCliHome, stateAccountId, sharedCaches, extraEnv, env, sandboxOpts };

@@ -40,9 +40,7 @@ test('Issue #6 P0: disabledClis blocks all paths (doctor, smokeTestCli, interven
   const tmp = makeTmp();
   try {
     const adapters = await loadAdapters({ baseDir: tmp });
-    assert.equal(adapters.has('claude'), true, 'built-in claude adapter is registered');
-    assert.equal(isCliDisabled({ disabledClis: ['Claude'] }, 'claude'), true);
-    assert.throws(() => assertCliEnabled({ disabledClis: ['claude'] }, 'claude', '测试'), /disabledClis/);
+    assert.equal(adapters.has('claude'), false, 'claude execution CLI adapter must be removed');
     assert.equal(isCliDisabled({ disabledClis: ['Codex'] }, 'codex'), true);
     assert.throws(() => assertCliEnabled({ disabledClis: ['codex'] }, 'codex', '测试'), /disabledClis/);
 

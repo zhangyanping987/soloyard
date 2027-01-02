@@ -39,7 +39,7 @@ description: Operate, monitor, diagnose, and dispatch coding tasks across a mult
    - `fleet_ops`: Cluster ops (`stats` for how each AI does, `audit`, `gc`, `sync_github`, `config`), plus `feedback` (problems users reported from the web page, with the AI's diagnosis and proposed patch; review the patch, never apply it blindly) and `feedback_reply` (tell the user what was done).
 
 ### Direct Executive Sessions (Any External MCP Client — Primary Workflow)
-The Web Control UI is a pure Kanban + high-trust human operations board (no built-in chat dialog). Use **any MCP-capable client** (Codex, Gemini, Copilot, Antigravity, Cursor, Claude Code, etc.) as `总经理` (single active decision session) or `<项目> | 负责人` (one per repo):
+The Web Control UI is a pure Kanban + high-trust human operations board (no built-in chat dialog). Use **any MCP-capable client** (Codex, Gemini, Copilot, Antigravity, Cursor, etc.) as `总经理` (single active decision session) or `<项目> | 负责人` (one per repo):
 - Call operational & identity tools (`fleet_overview`, `fleet_tasks`, `fleet_roles`, `fleet_task_add`, `fleet_intervene`, `fleet_cli_toggle`, `fleet_accounts`, `fleet_task_review`, `fleet_ops`, `fleet_sync_projects`, `fleet_pause_resume`) directly.
 - Leave OAuth/QR logins, raw API key entry, account deletion (`wipeHome`), pairing-token rotation, and security policy edits to humans in the Web UI.
 2. **CLI (`--json`)** (when MCP is not loaded):
@@ -63,5 +63,5 @@ The Web Control UI is a pure Kanban + high-trust human operations board (no buil
 - Use `dryRun: true` (`--dry-run`) before dispatching tasks when unsure about repo, branch, or assignee.
 - Do not touch `.github/`, `.agent-fleet/`, or `docs/tasks/` inside worker tasks.
 - Always check `lastSmoke.kind === "ready_code"` before assigning autonomous coding tasks to a CLI (`chat_only` cannot write files).
-- On nodes with risk-control sensitive CLIs (e.g. `claude`), keep them in `disabledClis`: full-path blocked across `doctor`/`smoke`/`intervene`/`checkAccount`/`login` and default-hidden in UI. Disabling an execution CLI never removes external MCP client access.
+- Soloyard excludes all Claude Code integration (no adapter, plugin, quota probe, or `setup-agent` target) and permanently masks `~/.claude*` in Linux/WSL2 `bwrap` sandboxes. For other risk-control sensitive CLIs, keep them in `disabledClis`: full-path blocked across `doctor`/`smoke`/`intervene`/`checkAccount`/`login` and default-hidden in UI.
 - For `doubao`, run smoke tests one at a time (single-instance runtime lock).

@@ -67,7 +67,7 @@ async function createDefaultConfig({ repo = '', chosenCli = null, dataDir = '' }
   const report = await runDoctor({});
   const installed = report.clis.filter(c => c.installed);
   const pc = os.hostname().split('-')[0].toLowerCase().replace(/[^a-z0-9-]/g, '-') || 'node-1';
-  const cli = chosenCli || installed[0]?.name || 'claude';
+  const cli = chosenCli || installed[0]?.name || 'codex';
   const capabilities = Array.isArray(report.capabilities) && report.capabilities.length ? report.capabilities : ['code'];
   const bestDataDir = String(dataDir || getFlag('--data-dir', process.env.AGENT_FLEET_DATA_DIR || '') || detectWindowsBestDataDir()).trim();
 
@@ -110,7 +110,7 @@ async function cmdInit() {
   }
   const { installed, config } = await createDefaultConfig({ repo: getFlag('--repo', '') });
   let repo = getFlag('--repo', '');
-  let chosenCli = installed[0]?.name ?? 'claude';
+  let chosenCli = installed[0]?.name ?? 'codex';
 
   if (process.stdin.isTTY && !hasFlag('--yes')) {
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });

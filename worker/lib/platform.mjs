@@ -381,7 +381,6 @@ function sanitizeSandboxSubdirList(defaults, extras = []) {
 
 export const CLI_SANDBOX_STATE_MAP = {
   codex: { homeRels: ['.codex'], configDirs: ['codex'], shareDirs: ['codex'] },
-  claude: { homeRels: ['.claude', '.claude.json'], configDirs: ['claude'], shareDirs: ['claude'] },
   gemini: { homeRels: ['.gemini'], configDirs: ['gemini'], shareDirs: ['gemini'] },
   copilot: { homeRels: ['.copilot'], configDirs: ['copilot', 'github-copilot'], shareDirs: ['copilot'] },
   doubao: { homeRels: ['.doubao', 'Doubao', '.DoubaoWork'], configDirs: ['doubao', 'Doubao', 'DoubaoWork'], shareDirs: ['doubao_cli', 'doubao'] },
@@ -488,7 +487,6 @@ export function wrapSandbox(cmd, args, {
   extraShareDirs = [],
   disabledClis = [],
   hideDirs = [],
-  activeCli = null,
   readOnlyDirs = [],
   gpu = false,
   gpuDevices = listGpuDevices(),
@@ -565,30 +563,18 @@ export function wrapSandbox(cmd, args, {
     '.agy', '.antigravity', '.cache',
     path.join('.local', 'state'),
   ];
-  const allowClaudeState = String(activeCli ?? '').trim().toLowerCase() === 'claude'
-    && !disabledSet.has('claude')
-    && !hiddenHomeRels.has('.claude');
   for (const stateRel of stateRels) {
     if (hiddenHomeRels.has(path.normalize(stateRel))) continue;
     const target = path.join(home, stateRel);
     if (fs.existsSync(target)) wrapArgs.push('--bind', target, target);
   }
-  if (allowClaudeState) {
-    for (const rel of ['.claude', '.claude.json']) {
-      if (hiddenHomeRels.has(path.normalize(rel))) continue;
-      const target = path.join(home, rel);
-      if (fs.existsSync(target)) wrapArgs.push('--bind', target, target);
-    }
-  }
-  const effectiveExtraConfigDirs = allowClaudeState ? [...extraConfigDirs, 'claude'] : extraConfigDirs;
-  const effectiveExtraShareDirs = allowClaudeState ? [...extraShareDirs, 'claude'] : extraShareDirs;
   // Mask ~/.config with tmpfs and explicitly allowlist only known CLI config directories
   // (plus opt-in extraConfigDirs from worker config / declarative adapters).
   const configDir = path.join(home, '.config');
   if (fs.existsSync(configDir)) {
     wrapArgs.push('--tmpfs', configDir);
-    for (const name of sanitizeSandboxSubdirList(DEFAULT_SANDBOX_CONFIG_DIRS, effectiveExtraConfigDirs)) {
-      if (hiddenConfigDirs.has(name) || (name === 'claude' && !allowClaudeState)) continue;
+    for (const name of sanitizeSandboxSubdirList(DEFAULT_SANDBOX_CONFIG_DIRS, extraConfigDirs)) {
+      if (hiddenConfigDirs.has(name)) continue;
       const target = path.join(configDir, name);
       if (fs.existsSync(target)) wrapArgs.push('--bind', target, target);
     }
@@ -598,18 +584,20 @@ export function wrapSandbox(cmd, args, {
   const localShareDir = path.join(home, '.local', 'share');
   if (fs.existsSync(localShareDir)) {
     wrapArgs.push('--tmpfs', localShareDir);
-    for (const name of sanitizeSandboxSubdirList(DEFAULT_SANDBOX_LOCAL_SHARE_DIRS, [...effectiveExtraConfigDirs, ...effectiveExtraShareDirs])) {
-      if (name === 'keyrings' || hiddenShareDirs.has(name) || (name === 'claude' && !allowClaudeState)) continue;
+    for (const name of sanitizeSandboxSubdirList(DEFAULT_SANDBOX_LOCAL_SHARE_DIRS, [...extraConfigDirs, ...extraShareDirs])) {
+      if (name === 'keyrings' || hiddenShareDirs.has(name)) continue;
       const target = path.join(localShareDir, name);
       if (fs.existsSync(target)) wrapArgs.push('--bind', target, target);
     }
   }
-  // Hide host credentials, browser profiles, Claude interactive state (except when Claude itself runs), disabled CLI states & orchestrator configs.
+  // Hide host credentials, browser profiles, Claude interactive state, disabled CLI states & orchestrator configs.
   const resolvedWorkdir = path.resolve(workdir);
   const secretRels = [
     '.ssh', '.gnupg', '.aws', '.kube', '.docker', '.netrc', '.git-credentials',
     '.mozilla', '.pki',
-    ...(allowClaudeState ? [] : ['.claude', '.claude.json', path.join('.config', 'claude'), path.join('.local', 'share', 'claude')]),
+    '.claude', '.claude.json',
+    path.join('.config', 'claude'),
+    path.join('.local', 'share', 'claude'),
     path.join('.config', 'gh'),
     '.agent-fleet',
     path.join('.agent-fleet-data', '.github-token'),

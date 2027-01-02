@@ -44,7 +44,6 @@
   const CLIENT_LABELS = {
     agy: 'Antigravity (CLI)',
     'agy-ide': 'Antigravity IDE',
-    claude: 'Claude Code',
     cursor: 'Grok Build（原 Cursor）',
     copilot: 'GitHub Copilot',
     codex: 'Codex CLI',

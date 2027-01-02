@@ -1,6 +1,6 @@
 # Soloyard 完整使用与测试手册
 
-本手册面向 **日常使用者、多机管理员与开发者**，完整说明 `soloyard` 的架构分工、部署配对、Web 控制台操作、Claude / Antigravity 协同规范，以及从 **L0 到 L5 的分层测试验收流程**。
+本手册面向 **日常使用者、多机管理员与开发者**，完整说明 `soloyard` 的架构分工、部署配对、Web 控制台操作、Codex / Antigravity 协同规范，以及从 **L0 到 L5 的分层测试验收流程**。
 
 > **网页交互版手册**：服务启动后，可直接打开浏览器访问 **`http://127.0.0.1:4310/guide`**（或在控制台右上角 `⋯` 菜单点击 **「使用手册」** / 按 `⌘K` 搜索 `Guide`），内含交互拓扑图、**一键本机实时在线自检**、可勾选进度的测试清单与 FAQ 搜索。
 >
@@ -18,7 +18,7 @@
 ```mermaid
 flowchart LR
     Boss["老板（你）<br/>对话管理层 · 看 Web 看板"]
-    Hub["主节点 Hub<br/>Claude / Antigravity 总经理 & 负责人<br/>Web 看板 127.0.0.1:4310 · MCP 派单"]
+    Hub["主节点 Hub<br/>Codex / Antigravity 总经理 & 负责人<br/>Web 看板 127.0.0.1:4310 · MCP 派单"]
     Relay["云中继 bell-relay（可选）<br/>纯出站 HTTPS · 零端口 · 不落盘<br/>SSE 门铃 + AES-256-GCM 盲转发"]
     GH["GitHub 私有仓库<br/>plan.md · refs/claims/*<br/>PR + Actions merge-gate"]
     W1["算力分节点 worker-gpu<br/>bwrap 沙箱 · Copilot / 豆包 / WB"]
@@ -39,7 +39,7 @@ flowchart LR
 | 身份 | 所在位置 | 职责边界 | 推荐配置 |
 |---|---|---|---|
 | **老板（用户）** | 主节点浏览器 / 对话窗口 | 提需求、看总看板、对高风险动作与 PR 结果拍板 | 只和总经理、各项目负责人沟通 |
-| **总经理（`gm`）** | 任意外部 MCP 客户端（Codex / Gemini / Copilot / Antigravity / Cursor / Claude Code 等） | 跨项目全局视角：统筹排期、角色分工（`fleet_roles`）、节点运维（`fleet_ops`）与暂停/恢复；约定同一时刻仅一个 GM 决策会话 | 主节点建议勾选 **仅看板模式（`roles: []`）** |
+| **总经理（`gm`）** | 任意外部 MCP 客户端（Codex / Gemini / Copilot / Antigravity / Cursor 等） | 跨项目全局视角：统筹排期、角色分工（`fleet_roles`）、节点运维（`fleet_ops`）与暂停/恢复；约定同一时刻仅一个 GM 决策会话 | 主节点建议勾选 **仅看板模式（`roles: []`）** |
 | **项目负责人（`lead:<repo>`）** | 主节点独立长期会话（如 `项目A \| 负责人`） | 单仓库隔离视角：拆解任务、派单、介入卡死任务、验收报告 | 服务端硬拦截跨仓库操作与 `pause_resume` |
 | **通用执行池** | 各分节点（单设备时与主节点同机） | 自动按能力标签、槽位和 CLI 可用度领活、沙箱执行、提交 PR | `dev` / `frontend` / `art` / `research` / `qa` |
 
@@ -163,7 +163,7 @@ irm https://raw.githubusercontent.com/zhangyanping987/soloyard/main/scripts/inst
    - 一键登录（自动弹出授权链接/设备码，豆包自动渲染扫码二维码 PNG），API Key 以 `0600` 权限存在 `<dataDir>/.cli-env.json` 且永不回传前端；
    - 支持单个/一键顺序 **L3 冒烟实测**，结果持久化于 `<dataDir>/cli-smoke.json` 并按可用度自动排序（**`可写代码` > `仅对话` > `额度受限` > `未登录` > `异常退出`**）。
 4. **外部总经理 / 项目负责人协同（MCP）**：
-   - Web 页面专注任务看板与多机运维，不内置对话窗口；对话统一在你的 Claude / Antigravity 会话中进行；
+   - Web 页面专注任务看板与多机运维，不内置对话窗口；对话统一在你的 Codex / Antigravity 等 MCP 客户端会话中进行；
 5. **任务详情抽屉 & 运维工具**：
    - 查看任务说明、AI 的结果和日志；待验收时可通过（有图就勾选留用的）或打回；
    - **「换一个 AI 马上接手」**：实时校验槽位、能力与 `maxConcurrent` 并真实 `tryClaim`（占用未强占返回 `409`，勾选「有电脑正在做也马上换人」需二次确认并记入 `audit.log`）；
@@ -209,11 +209,11 @@ Grok Build 在接单电脑上运行命令行。Grok Bot 通过 Webhook 收到请
 
 ---
 
-## 4. Claude / Antigravity 直接协同与 `plan.md` 规范
+## 4. 外部 MCP 客户端直接协同与 `plan.md` 规范
 
 ### 自动集成与 MCP 工具
 
-运行 `soloyard setup-agent`（安装脚本会自动执行）即可将 `SKILL.md` 与 `mcpServers["agent-fleet"]` 安全合并到本机已安装的 AI 客户端（Claude Code / Antigravity / Codex / Cursor / Copilot CLI 等）：
+运行 `soloyard setup-agent`（安装脚本会自动执行）即可将 `SKILL.md` 与 `mcpServers["agent-fleet"]` 安全合并到本机已安装的 AI 客户端（Antigravity / Codex / Cursor / Copilot CLI 等；**不会读取或修改 `~/.claude*`**）：
 
 | 工具名称 | 作用 |
 |---|---|
@@ -239,7 +239,7 @@ Grok Build 在接单电脑上运行命令行。Grok Bot 通过 Webhook 收到请
 
 ### 零套娃管理规范
 
-- 在本地 Claude / Antigravity 中维护固定会话：`总经理` 与 `<项目简称> | 负责人`；
+- 在本地 Codex / Antigravity 等 MCP 客户端中维护固定会话：`总经理` 与 `<项目简称> | 负责人`；
 - **直接调用** `fleet_overview` / `fleet_tasks` / `fleet_task_add` / `fleet_intervene` / `fleet_sync_projects` 等工具完成调度；
 - 遵循 **「一件事只由一个人说」「新要求先合并重排」** 原则，避免同一任务被两个管理会话重复派单或覆盖需求。
 

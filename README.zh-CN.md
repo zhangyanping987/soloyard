@@ -115,7 +115,7 @@ http://127.0.0.1:4310
 
 ### 2. AI 工具（CLI）管理与实测状态
 - **插件**：每个 AI 一个 JSON 文件（怎么认出、怎么装、登录、读额度），安装向导里勾选要的功能，先列出权限、同意了才开。加新 AI 或改旧的都不用动程序，见 [docs/PLUGINS.md](docs/PLUGINS.md)。
-- **7 个内置适配器**：`codex`、`gemini`、`copilot`、`opencode`、`aider`、`doubao`、`agy`（已移除 Claude Code CLI 执行适配器，且 `bwrap` 沙箱永久遮蔽 `~/.claude` 与 `~/.claude.json`）。
+- **7 个内置适配器**：`codex`、`gemini`、`copilot`、`opencode`、`aider`、`doubao`、`agy`（已彻底移除全部 Claude Code 集成与额度探测，且 `bwrap` 沙箱永久遮蔽 `~/.claude` 与 `~/.claude.json`）。
 - **本地第三方 CLI 被动发现**：自动检测本机已安装的 `workbuddy`、`codebuddy`、`grok`（Grok Build）、`cursor-agent`（Grok Build 的旧命令，原 Cursor）、`qwen`、`kimi`，点击「一键接入」写入本地 `my-adapters/*.json`。
 - **通用 ACP 协议支持**：自定义 CLI 可选择 `标准 ACP Agent 协议（protocol: "acp"）`，让仅在 ACP 模式下提供工具调用的 CLI（如 `workbuddy acp`）在 `bwrap` 沙箱内完整读写文件与执行测试。
 - **一键登录 & 密钥管理**：URL / 设备码自动在新标签页弹出（带 `NO_OPEN_BROWSER=1` 防重复弹窗），豆包自动渲染扫码二维码 PNG；API Key 以 `0600` 权限保存在本机 `<dataDir>/.cli-env.json`，不回传前端。
@@ -149,7 +149,7 @@ http://127.0.0.1:4310
 - **基础工具与 AI 自查**：安装脚本会把缺的 Git LFS、`gh`、ripgrep 装到 `~/.local/bin`（官方发布页、固定版本、核对 SHA-256、不用管理员权限），再让这台电脑上已有的 AI 各自查一遍能做什么、缺什么。之后可用 `soloyard env install`、`soloyard self-check` 或控制台“AI 工具”弹窗重做；运行命令和看图两项由程序核对，不只听 AI 说。
 
 ### 3. 外部 MCP 管理层总控、身份分工与通用资源调度
-管理层**不绑定任何特定客户端**：任意支持 MCP 的外部客户端（Codex / Gemini / Copilot / Antigravity / Cursor / Claude Code 等）接入 `soloyard mcp`后，即可担任**总经理（全局）**或**项目负责人（单仓）**；Web 控制台专注作为**任务 & 人物看板、高敏授权与运维面板**（无内置对话弹窗）：
+管理层**不绑定任何特定客户端**：任意支持 MCP 的外部客户端（Codex / Gemini / Copilot / Antigravity / Cursor 等）接入 `soloyard mcp`后，即可担任**总经理（全局）**或**项目负责人（单仓）**；Web 控制台专注作为**任务 & 人物看板、高敏授权与运维面板**（无内置对话弹窗）：
 - **四层身份体系（支持 MCP `fleet_roles` 动态管理）**：`老板（用户） → 总经理（全局唯一决策会话约定） / 项目负责人（每仓一个） → 通用资源调度执行池（dev / frontend / art / research / qa）`。
 - **AI 验收**：项目里有 `lead`（项目负责人）岗位时，任务合并后由它在隔离副本里看改动、跑测试并写结论（通过 / 打回 / 拿不准 / 要用户定）；拿不准的交给 `gm`（总经理）岗位，还定不了才标“要用户定”。没交出结论或没写检查了什么都不算通过；同一任务打回 2 次后往上交；负责人不验自己做的任务。`worker.json` 设 `"aiReview": false` 关闭。
 - **MCP Agent 操作 vs Web 人工操作分工**：
@@ -186,7 +186,7 @@ http://127.0.0.1:4310
 
 ## Agent 友好与一键接入（MCP + Skill + AGENTS.md）
 
-`soloyard` 同时面向**人类用户**与**外部 AI Agent**（Antigravity / Claude Code / Codex / Cursor 等）：
+`soloyard` 同时面向**人类用户**与**外部 AI Agent**（Antigravity / Codex / Cursor / Copilot 等）：
 
 - **一键自动集成（安装脚本会自动执行）**：
   ```bash
@@ -244,11 +244,18 @@ http://127.0.0.1:4310
      1. 新建标准（非管理员）Windows 用户专门跑 Worker 与 AI CLI，仅授予任务工作目录读写权限，不存放个人浏览器密码或主 SSH 私钥。
      2. 在该账号下运行 `scripts/install.ps1`，避免主账号桌面文件暴露给 `env-only` CLI 子进程。
 
+### 重要声明：不支持 Claude Code 及账号风控免责声明
+
+- **已彻底移除全部 Claude Code 集成**：本项目不提供 Claude Code 执行适配器或内置插件，不读取 `~/.claude/.credentials.json`，不请求 `/api/oauth/usage` 等非公开额度接口；`soloyard setup-agent` 也不会自动检测、读取或写入 `~/.claude` 与 `~/.claude.json`。
+- **原因说明**：Anthropic 消费级订阅（Pro / Max）条款禁止将订阅 OAuth 凭据用于第三方自动化编排或非官方额度探测，存在较高的永久封号风险。
+- **沙箱永久隔离**：在 Linux / WSL2 + `bubblewrap` 环境下，`~/.claude`、`~/.claude.json`、`~/.config/claude`、`~/.local/share/claude` 会被永久遮蔽，确保任何子进程都无法访问宿主机 Claude 登录态。
+- **免责声明**：多账号（`multiAccount`）、自动切号（`autoFailover`）、Codex 额度续接（`quotaPolicy.resumeCodex`）与 Auto 智能路由（`autoRouting.enabled`）默认均为 `false`。请遵守各 AI 平台服务条款，切勿通过自定义插件将消费级订阅账号用于违规自动化或绕过限额；因违反第三方平台条款导致的账号封禁、限制或损失，由使用者自行承担，Soloyard 及其作者不承担责任。
+
    #### 共享登录态环境安全部署建议
    在多节点或共享出口 IP 的敏感环境中，建议按「**不调用、不复用、不绕限额**」三步配置：
-   1. **禁用高风控 CLI 并自动遮蔽凭据**：在 `worker.json` 中设置 `"disabledClis": ["claude"]`。`runner` / `scheduler` 会停止调用 `claude`，同时 Linux `bwrap` 沙箱会自动以 `--tmpfs` / `--ro-bind /dev/null` 遮蔽 `~/.claude`、`~/.claude.json`、`~/.config/claude`、`~/.local/share/claude`，确保**其他 CLI 子进程也无法读取**；如需额外遮蔽目录，可配 `sandboxHideDirs: [".some-dir"]`。Claude 仅保留人工交互使用。
-   2. **严禁跨机复制登录态**：不要将同一份 `~/.claude` 或 `.claude.json` 复制到多台物理机并发跑 Worker；不复用宿主登录态时，可先在「⋯ → 设置中心 → AI 软件与模型」打开“多账号”（`multiAccount`，默认 `false`），再为其它 CLI 创建隔离账号（`<dataDir>/accounts/<cli>/<id>`）。
-   3. **谨慎使用自动切号与并发**：`autoFailover`、`quotaPolicy.resumeCodex` 与 `autoRouting.enabled` 默认值均为 **`false`**（仅人工切号；仅推荐在合规多账号 / API Key 池中按需开启，请勿用于绕过个人订阅限额）。高风控节点建议将 `slots.total` 设为 `1`，并通过 `soloyard doctor --json` 的 `billingMode` 确认当前走的是「订阅 / OAuth 登录」还是「API 计费（如 `ANTHROPIC_API_KEY`）」。
+   1. **禁用高风控 CLI 并自动遮蔽凭据**：如需额外禁用某个 CLI，可在 `worker.json` 中设置 `"disabledClis": ["<cli>"]`。`runner` / `scheduler` 会停止调用它，同时 Linux `bwrap` 沙箱会自动遮蔽其登录目录；如需额外遮蔽目录，可配 `sandboxHideDirs: [".some-dir"]`。
+   2. **严禁跨机复制登录态**：不要将同一份登录目录复制到多台物理机并发跑 Worker；不复用宿主登录态时，可先在「⋯ → 设置中心 → AI 软件与模型」打开“多账号”（`multiAccount`，默认 `false`），再为合规 CLI 创建隔离账号（`<dataDir>/accounts/<cli>/<id>`）。
+   3. **谨慎使用自动切号与并发**：`autoFailover`、`quotaPolicy.resumeCodex` 与 `autoRouting.enabled` 默认值均为 **`false`**（仅人工切号；仅推荐在合规多账号 / API Key 池中按需开启，请勿用于绕过个人订阅限额）。高风控节点建议将 `slots.total` 设为 `1`，并通过 `soloyard doctor --json` 的 `billingMode` 确认当前走的是「订阅 / OAuth 登录」还是「API 计费」。
 
 4. **服务端串行合并门禁（强约束）**：
    - `templates/merge-task.yml` 按分支粒度并发（`merge-task-<repo>-<ref>`），避免多机并发推送时 GitHub Actions 静默取消排队任务；配合 8 次带随机退避的 CAS 合并重试确保最终串行入 `dev`。

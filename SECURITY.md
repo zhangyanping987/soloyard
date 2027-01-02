@@ -38,10 +38,13 @@ We aim to acknowledge reports within **72 hours** and share a remediation plan o
    - A connection from this computer is not trusted by itself: API calls coming from other web pages (`Origin` / `Sec-Fetch-Site`) are refused, and requests with a non-local `Host` (DNS rebinding) or proxy headers (`X-Forwarded-For` …) need the `accessToken` too. When you put a reverse proxy in front, pass the original `Host` or `X-Forwarded-For` along (`proxy_set_header Host $host;`), otherwise its visitors look like you.
    - Never expose the write-capable Control UI directly to the public internet without a VPN (Tailscale/WireGuard) or HTTPS reverse proxy.
    - Local API keys (`.cli-env.json`) and the GitHub token (`.github-token`) are stored with `0600` permissions and never returned to the frontend.
-5. **Third-Party Terms of Service & Account Safety**
-   - Optional **multi-account** (`multiAccount: false`) and **auto-failover** (`autoFailover: false`) are disabled by default.
-   - Users are responsible for complying with each AI provider's Terms of Service. Do not use automation to circumvent quotas, rate limits, or subscription rules.
+5. **Third-Party Terms of Service & No-Claude Disclaimer**
+   - Soloyard **intentionally excludes all Claude Code integration**: no execution adapter, no built-in plugin, no `~/.claude/.credentials.json` reads or `/api/oauth/usage` quota polling, and `soloyard setup-agent` never reads or modifies `~/.claude*`. On Linux/WSL2 with `bubblewrap`, `~/.claude`, `~/.claude.json`, `~/.config/claude`, and `~/.local/share/claude` are unconditionally masked.
+   - Optional **multi-account** (`multiAccount: false`), **auto-failover** (`autoFailover: false`), **Codex quota-resume** (`quotaPolicy.resumeCodex: false`), and **Auto smart routing** (`autoRouting.enabled: false`) are disabled by default.
+   - Users are solely responsible for complying with each AI provider's Terms of Service. Do not add custom plugins to automate consumer subscription accounts or circumvent quotas/rate limits; Soloyard and its authors assume no liability for account suspensions or losses.
 
 ## 安全说明（摘要）
 
-请勿在公开 Issue 中提交安全漏洞，请通过 GitHub **Security → Report a vulnerability** 私密上报。公网中继仅转发最小变更通知与 AES-256-GCM 端到端加密密文；Linux/WSL2 推荐启用 `bubblewrap`，原生 Windows/macOS 为 `env-only`（建议配合 WSL2、容器或专用低权限账号）；本地凭据以 `0600` 权限保存且不回传前端。多账号与自动切号默认关闭，启用前请确认符合对应平台服务条款。
+请勿在公开 Issue 中提交安全漏洞，请通过 GitHub **Security → Report a vulnerability** 私密上报。公网中继仅转发最小变更通知与 AES-256-GCM 端到端加密密文；Linux/WSL2 推荐启用 `bubblewrap`，原生 Windows/macOS 为 `env-only`（建议配合 WSL2、容器或专用低权限账号）；本地凭据以 `0600` 权限保存且不回传前端。
+
+为降低封号风险，本项目已**彻底移除全部 Claude Code 集成、额度探测与 `setup-agent` 自动写入**，且 Linux/WSL2 `bwrap` 永久遮蔽 `~/.claude*`。多账号与自动切号默认关闭；请遵守各平台服务条款，切勿通过自定义插件违规自动化消费级订阅账号，由此导致的封号或损失由使用者自行承担。

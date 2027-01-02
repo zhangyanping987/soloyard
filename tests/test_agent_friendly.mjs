@@ -81,23 +81,24 @@ test('setupAgentIntegrations installs SKILL.md and merges MCP config non-destruc
     assert.equal(dry.dryRun, true);
     assert.ok(!fs.existsSync(path.join(claudeDir, 'skills', 'agent-fleet', 'SKILL.md')));
     assert.equal(JSON.parse(fs.readFileSync(cursorMcp, 'utf8')).mcpServers['agent-fleet'], undefined);
-    const dryClaude = dry.clients.find(c => c.id === 'claude');
-    assert.ok(dryClaude && dryClaude.detected === true && dryClaude.skillInstalled === false && dryClaude.mcpConfigured === false);
+    // Claude Code is intentionally excluded even when ~/.claude exists
+    assert.equal(dry.clients.find(c => c.id === 'claude'), undefined);
     const dryCodex = dry.clients.find(c => c.id === 'codex');
     assert.ok(dryCodex && dryCodex.detected === false);
 
-    // Real run installs only detected clients and preserves existing MCP servers & keys
+    // Real run installs only detected supported clients and preserves existing MCP servers & keys
     const res = setupAgentIntegrations({ repoRoot: ROOT, homeDir: home, targets: 'auto', url: 'http://127.0.0.1:4310' });
-    const postClaude = res.clients.find(c => c.id === 'claude');
-    assert.ok(postClaude && postClaude.detected === true && postClaude.skillInstalled === true && postClaude.mcpConfigured === true);
+    assert.equal(res.clients.find(c => c.id === 'claude'), undefined);
+    assert.equal(fs.existsSync(path.join(claudeDir, 'skills', 'agent-fleet', 'SKILL.md')), false);
+    assert.equal(fs.existsSync(path.join(home, '.claude.json')), false);
     const postCursor = res.clients.find(c => c.id === 'cursor');
     assert.ok(postCursor && postCursor.detected === true && postCursor.skillInstalled === true && postCursor.mcpConfigured === true);
-    assert.ok(res.skillsInstalled.some(s => s.client === 'claude'));
+    assert.ok(!res.skillsInstalled.some(s => s.client === 'claude'));
     assert.ok(res.skillsInstalled.some(s => s.client === 'cursor'));
     assert.ok(res.skillsInstalled.some(s => s.client === 'agy'));
     assert.ok(res.skillsInstalled.some(s => s.client === 'copilot'));
     assert.ok(fs.existsSync(path.join(agyConfigDir, 'skills', 'agent-fleet', 'SKILL.md')));
-    assert.ok(JSON.parse(fs.readFileSync(path.join(agyConfigDir, 'mcp_config.json'), 'utf8')).mcpServers['agent-fleet']);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(agyConfigDir, 'mcp_config.json'), 'utf8')).mcpServers['agent-fleet'].env.AGENT_FLEET_URL, 'http://127.0.0.1:4310');
     assert.ok(fs.existsSync(path.join(copilotDir, 'skills', 'agent-fleet', 'SKILL.md')));
     const savedCopilot = JSON.parse(fs.readFileSync(path.join(copilotDir, 'mcp-config.json'), 'utf8'));
     assert.equal(savedCopilot.mcpServers['agent-fleet'].type, 'local');
@@ -108,9 +109,6 @@ test('setupAgentIntegrations installs SKILL.md and merges MCP config non-destruc
     assert.equal(savedCursor.customKey, 'keep-me');
     assert.deepEqual(savedCursor.mcpServers.other, { command: 'other-bin', args: [] });
     assert.equal(savedCursor.mcpServers['agent-fleet'].args[1], 'mcp');
-
-    const savedClaude = JSON.parse(fs.readFileSync(path.join(home, '.claude.json'), 'utf8'));
-    assert.equal(savedClaude.mcpServers['agent-fleet'].env.AGENT_FLEET_URL, 'http://127.0.0.1:4310');
 
     // Idempotent second run
     setupAgentIntegrations({ repoRoot: ROOT, homeDir: home, targets: 'auto' });
@@ -254,21 +252,25 @@ test('refreshInstalledSkills updates only already-installed stale SKILL.md copie
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'af-skill-refresh-'));
   try {
     const repoSkill = fs.readFileSync(path.join(ROOT, 'skills', 'agent-fleet', 'SKILL.md'), 'utf8');
+    const codexSkill = path.join(home, '.codex', 'skills', 'agent-fleet', 'SKILL.md');
     const claudeSkill = path.join(home, '.claude', 'skills', 'agent-fleet', 'SKILL.md');
     const cursorDir = path.join(home, '.cursor');
+    fs.mkdirSync(path.dirname(codexSkill), { recursive: true });
     fs.mkdirSync(path.dirname(claudeSkill), { recursive: true });
     fs.mkdirSync(cursorDir, { recursive: true });
-    fs.writeFileSync(claudeSkill, '# stale skill\n', 'utf8');
+    fs.writeFileSync(codexSkill, '# stale skill\n', 'utf8');
+    fs.writeFileSync(claudeSkill, '# untouched claude\n', 'utf8');
 
     const dry = refreshInstalledSkills({ repoRoot: ROOT, homeDir: home, dryRun: true });
     assert.equal(dry.length, 1);
-    assert.equal(dry[0].client, 'claude');
-    assert.equal(fs.readFileSync(claudeSkill, 'utf8'), '# stale skill\n');
+    assert.equal(dry[0].client, 'codex');
+    assert.equal(fs.readFileSync(codexSkill, 'utf8'), '# stale skill\n');
 
     const refreshed = refreshInstalledSkills({ repoRoot: ROOT, homeDir: home });
     assert.equal(refreshed.length, 1);
-    assert.equal(refreshed[0].client, 'claude');
-    assert.equal(fs.readFileSync(claudeSkill, 'utf8'), repoSkill);
+    assert.equal(refreshed[0].client, 'codex');
+    assert.equal(fs.readFileSync(codexSkill, 'utf8'), repoSkill);
+    assert.equal(fs.readFileSync(claudeSkill, 'utf8'), '# untouched claude\n');
     assert.equal(fs.existsSync(path.join(cursorDir, 'skills', 'agent-fleet', 'SKILL.md')), false);
 
     // Idempotent second call

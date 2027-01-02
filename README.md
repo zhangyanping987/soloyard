@@ -129,7 +129,13 @@ Soloyard documents its actual enforcement level honestly per platform:
 
 - **Server-side Merge Gate**: `templates/merge-task.yml` and `templates/merge-gate.mjs` enforce active Git lease ownership (`refs/claims/<task>`), matching `epoch`/`role`, allowed path policies, and optional fail-closed HMAC envelope verification (`ENVELOPE_HMAC_SECRET`).
 - **Local Credentials & Privacy**: API keys stay local with `0600` permissions and are never returned to the frontend. `npm run check` includes a static leak scanner for tokens, private keys, and personal paths.
-- **Provider Terms & Account Safety**: High-risk CLIs can be excluded globally via `disabledClis`. Optional **multi-account** (`multiAccount: false`), **auto-failover** (`autoFailover: false`), **Codex quota-resume** (`quotaPolicy.resumeCodex: false`), and **Auto smart routing** (`autoRouting.enabled: false`) features are **off by default**. Always review each provider's Terms of Service before enabling automation.
+
+### Disclaimer: No Claude Code Integration & Provider Terms
+
+- **All Claude Code integrations are intentionally removed**: Soloyard does **not** ship a Claude Code execution adapter or built-in plugin, does **not** read `~/.claude/.credentials.json` or probe `/api/oauth/usage`, and `soloyard setup-agent` does **not** read or write `~/.claude` or `~/.claude.json`.
+- **Why**: Anthropic's consumer subscription terms (Pro / Max) prohibit using subscription OAuth credentials inside third-party automated orchestrators or unofficial usage polling, which carries a real risk of permanent account suspension.
+- **Unconditional sandbox isolation**: On Linux / WSL2 with `bubblewrap`, `~/.claude`, `~/.claude.json`, `~/.config/claude`, and `~/.local/share/claude` are permanently masked so worker subprocesses cannot access host Claude credentials.
+- **User responsibility & non-liability**: Optional **multi-account** (`multiAccount: false`), **auto-failover** (`autoFailover: false`), **Codex quota-resume** (`quotaPolicy.resumeCodex: false`), and **Auto smart routing** (`autoRouting.enabled: false`) features are **off by default**. Always comply with each AI provider's Terms of Service. Do not add custom plugins to automate consumer subscription accounts or bypass quotas/limits; Soloyard and its authors assume no liability for account restrictions, bans, or losses resulting from third-party service use.
 
 See [SECURITY.md](SECURITY.md) for the full threat model and private vulnerability reporting process.
 
