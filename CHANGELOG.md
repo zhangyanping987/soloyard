@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0-beta.4] - 2027-01-02
+
+### Added
+- **True batch review (`runReviewBatch`) & single-commit batch verdict write (`reviewPlanTasksBatch`, `POST /api/tasks/review-batch`)**: Combines multiple ready tasks into 1 AI review session (sharing project rules, skills, and memory once while checking cross-task consistency), with diff-line budget, per-claim fencing (`ownedIds`), partial fallback for unresolved IDs only, and `activeRuns.tasks` awareness across runner and UI.
+- **Tiered review funnel (L0/L1/L2) & Settings UI**: Optional quota-saving funnel under *Settings → Review & Automation → Quota-saving & batch review* — fail-closed L0 deterministic gate (docs/copy/CSS/locale JSON ≤ 40 lines verified via full merge `--numstat -z` diff with passing merge-gate tests), L1 affordable CLI/model routing for lead reviews & Q&A, and L2 high-tier GM final batch review.
+- **MCP batch orchestration tools**: Added `fleet_task_add_batch` and `fleet_task_review_batch` (24 tools total) with `lead:<repo>` single-repo scope guards.
+- **Goal decomposition acceptance contracts**: `goal-plan.mjs` and `goal-view.js` now support sanitized repo-relative `files` (`workPaths`) chips and concrete `verify` commands.
+- **SSRF-hardened webhook notifications & unified setup/notification settings**: Added `worker/lib/notify.mjs` (DNS-pinned HTTPS-only SSRF protection, 3xx block, Feishu/DingTalk/WeCom business error checks, throttling, loopback-only `POST /api/notify/test`), desktop alert status/test, unified 3-way sync mode + merge mode across Setup Wizard and Settings Center, dynamic hardware `recommendedSlots`, and unified 6 review modes.
+
+### Fixed
+- **Review prompt efficiency**: Removed the test-rerun contradiction in `buildReviewPrompt` when merge-gate tests already passed.
+- **Detailed board card clarity**: Stripped raw `[options:...]` tags from `FleetPlain.noteLines` on detailed board cards.
+- **English `/guide` punctuation**: Enabled standalone exact-dictionary punctuation translation (`。` → `.`) in `i18n.js` / `i18n-en.js`.
+- **Strict policy validation**: Required literal booleans for batch and tiered review policy fields in `config-store.mjs`.
+
 ## [0.3.0-beta.3] - 2027-01-02
 
 ### Added

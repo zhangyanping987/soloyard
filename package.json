@@ -1,6 +1,6 @@
 {
   "name": "soloyard",
-  "version": "0.3.0-beta.3",
+  "version": "0.3.0-beta.4",
   "description": "Zero-trust, zero-dependency, cross-platform multi-CLI autonomous agent orchestrator with bilingual Control UI, sandboxing, and serial merge gates.",
   "type": "module",
   "license": "MIT",
